@@ -4,7 +4,7 @@ Guidelines for engineers and AI coding agents working in `rapidauth-agent-gatewa
 
 ## Project Overview
 
-`rapidauth-agent-gateway` is a standalone Node.js + Hono HTTP service that runs alongside `rapidauth-plugin-agent`. It owns the private decryption key for user-supplied LLM provider API keys and performs outbound provider verification and (in later versions) streaming inference without ever exposing decrypted keys back to RapidAuth or logs.
+`rapidauth-agent-gateway` is a standalone Node.js + Hono HTTP service that runs alongside `rapidauth-plugin-agent`. It owns the private decryption key for user-supplied LLM provider API keys and performs outbound provider verification and streaming inference without ever exposing decrypted keys back to RapidAuth or logs.
 
 ## HTTP Contract (v1)
 
@@ -44,13 +44,35 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
 ### Endpoints
 
 - `GET /v1/health`
-  - Response `200`: `{ ok: true, version, keyFingerprint }`
+  - Public (no Bearer token required).
+  - Response `200`: `{ ok: true, version: "0.2.0", keyFingerprint }`
 - `POST /v1/keys/test`
+  - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
   - Request body: `{ provider, encryptedKey }` (`encryptedKey` is a base64-encoded RSA-OAEP ciphertext)
   - Success `200`: `{ ok: true, models: [{ id, name }] }`
   - Error: `{ ok: false, code, message }`
 - `POST /v1/chat/stream`
-  - Reserved for Piece 2 (streaming chat execution).
+  - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
+  - Request body: `{ provider, encryptedKey, model, system?, messages, tools? }`
+    - `provider`: one of `anthropic`, `openai`, `google`, `openrouter`
+    - `encryptedKey`: base64-encoded RSA-OAEP (SHA-256) ciphertext (max `4096` chars)
+    - `model`: trimmed non-empty provider model ID (max `200` chars)
+    - `system` (optional): system prompt (max `16000` chars)
+    - `messages`: `1..100` items discriminated by `role`:
+      - `{ role: "user", content }` (`1..64000` chars)
+      - `{ role: "assistant", content, toolCalls?: [{ toolCallId, toolName, input }] }` (must have non-empty `content` or at least one tool call)
+      - `{ role: "tool", toolCallId, toolName, result }`
+    - `tools` (optional): up to `64` uniquely named definitions `{ name, description, inputSchema }` (`name` matches `^[a-zA-Z0-9._-]+$`, max `128` chars; `description` max `2000` chars)
+  - Pre-stream JSON errors (before SSE headers are sent):
+    - `400` `INVALID_REQUEST` (malformed JSON or failed schema validation)
+    - `401` `UNAUTHORIZED` (missing, malformed, or invalid Bearer token)
+    - `422` `DECRYPT_FAILED` (ciphertext decryption or plaintext key validation failed)
+  - Streaming response `200` with headers `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache, no-transform`, and `X-Accel-Buffering: no`.
+  - SSE event types (`event: <type>\ndata: <json>\n\n`):
+    - `text-delta`: `{ delta }`
+    - `tool-call`: `{ toolCallId, toolName, input }`
+    - `finish`: `{ finishReason: "stop" | "tool-calls" | "length" | "other", usage: { inputTokens, outputTokens } }`
+    - `error`: `{ code: "INVALID_KEY" | "PROVIDER_UNAVAILABLE", message }` (emitted mid-stream without exposing raw provider errors or secrets)
 
 ## Code & Repository Rules
 

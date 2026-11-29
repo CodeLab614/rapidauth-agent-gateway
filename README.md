@@ -64,7 +64,7 @@ Expected response:
 ```json
 {
   "ok": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "keyFingerprint": "64-character-lowercase-sha256-hex-digest"
 }
 ```
@@ -122,13 +122,13 @@ Only these provider identifiers are accepted in v1:
 
 Every error response uses `{ "ok": false, "code": "<CODE>", "message": "<summary>" }`. Stack traces, internal errors, and secrets are never returned.
 
-| Code                   | HTTP Status   | Meaning                                                                                       |
-| ---------------------- | ------------- | --------------------------------------------------------------------------------------------- |
-| `INVALID_REQUEST`      | `400` / `404` | Malformed JSON, failed schema validation, unsupported provider, or unknown route.             |
-| `UNAUTHORIZED`         | `401`         | Missing, malformed, or invalid `Authorization: Bearer` token.                                 |
-| `DECRYPT_FAILED`       | `422`         | Ciphertext could not be decrypted with `AGENT_KEYS_PRIVATE_KEY` or plaintext key was invalid. |
-| `INVALID_KEY`          | `422`         | The upstream provider rejected the decrypted API key (`401`/`403` or provider auth error).    |
-| `PROVIDER_UNAVAILABLE` | `502` / `500` | Upstream provider timed out (`10s`), was unreachable, returned a `5xx`, or unexpected error.  |
+| Code                   | HTTP Status         | Meaning                                                                                       |
+| ---------------------- | ------------------- | --------------------------------------------------------------------------------------------- |
+| `INVALID_REQUEST`      | `400` / `404`       | Malformed JSON, failed schema validation, unsupported provider, or unknown route.             |
+| `UNAUTHORIZED`         | `401`               | Missing, malformed, or invalid `Authorization: Bearer` token.                                 |
+| `DECRYPT_FAILED`       | `422`               | Ciphertext could not be decrypted with `AGENT_KEYS_PRIVATE_KEY` or plaintext key was invalid. |
+| `INVALID_KEY`          | `422` / SSE `error` | The upstream provider rejected the decrypted API key (`401`/`403` or provider auth error).    |
+| `PROVIDER_UNAVAILABLE` | `502` / `500` / SSE | Upstream provider timed out (`10s`), was unreachable, returned a `5xx`, or failed mid-stream. |
 
 ### Endpoints
 
@@ -141,7 +141,7 @@ Response `200 OK`:
 ```json
 {
   "ok": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "keyFingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 }
 ```
@@ -190,7 +190,104 @@ Error response (`400`, `401`, `422`, `502`):
 
 #### `POST /v1/chat/stream`
 
-Reserved for Piece 2 (Bearer-protected streaming chat execution).
+Bearer-protected endpoint that decrypts a provider API key, executes a single streaming chat turn against the requested LLM provider, and streams normalized Server-Sent Events (SSE) back to the caller. Tool definitions are forwarded without execution handlers so tool calls are emitted to `rapidauth-plugin-agent` for caller-side execution.
+
+Request headers:
+
+```http
+Authorization: Bearer <AGENT_GATEWAY_TOKEN>
+Content-Type: application/json
+```
+
+Request body:
+
+```json
+{
+  "provider": "anthropic",
+  "encryptedKey": "<base64-rsa-oaep-sha256-ciphertext>",
+  "model": "claude-sonnet-4-6",
+  "system": "You are a helpful RapidAuth assistant.",
+  "messages": [
+    { "role": "user", "content": "List the latest 5 users." },
+    {
+      "role": "assistant",
+      "content": "",
+      "toolCalls": [{ "toolCallId": "call_1", "toolName": "users.list", "input": { "limit": 5 } }]
+    },
+    {
+      "role": "tool",
+      "toolCallId": "call_1",
+      "toolName": "users.list",
+      "result": { "users": [] }
+    }
+  ],
+  "tools": [
+    {
+      "name": "users.list",
+      "description": "Lists workspace users",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "limit": { "type": "integer" } }
+      }
+    }
+  ]
+}
+```
+
+Request validation limits:
+
+- `provider`: one of `anthropic`, `openai`, `google`, `openrouter`.
+- `encryptedKey`: base64-encoded RSA-OAEP (SHA-256) ciphertext, `1..4096` characters.
+- `model`: trimmed non-empty model identifier, up to `200` characters.
+- `system` (optional): up to `16000` characters.
+- `messages`: `1..100` messages discriminated by `role`:
+  - `user`: `{ "role": "user", "content": "<1..64000 chars>" }`
+  - `assistant`: `{ "role": "assistant", "content": "<0..64000 chars>", "toolCalls"?: [...] }` (must include non-empty `content` or at least one tool call)
+  - `tool`: `{ "role": "tool", "toolCallId": "<1..200 chars>", "toolName": "<1..128 chars>", "result": <any JSON value> }`
+- `tools` (optional): up to `64` definitions with unique `name` (`1..128` chars matching `^[a-zA-Z0-9._-]+$`), `description` (`1..2000` chars), and JSON Schema object `inputSchema`.
+
+Pre-stream JSON error responses (returned before SSE streaming begins):
+
+- `400 Bad Request` (`INVALID_REQUEST`): malformed JSON or failed schema validation.
+- `401 Unauthorized` (`UNAUTHORIZED`): missing, malformed, or mismatched Bearer token.
+- `422 Unprocessable Entity` (`DECRYPT_FAILED`): ciphertext could not be decrypted with `AGENT_KEYS_PRIVATE_KEY` or the decrypted key was invalid.
+
+Streaming response (`200 OK`):
+
+Response headers:
+
+```http
+Content-Type: text/event-stream; charset=utf-8
+Cache-Control: no-cache, no-transform
+X-Accel-Buffering: no
+```
+
+Each SSE frame follows `event: <type>\ndata: <json>\n\n` using one of four event types:
+
+- `text-delta`: incremental assistant text chunk (`{ "delta": string }`).
+- `tool-call`: model-requested tool invocation (`{ "toolCallId": string, "toolName": string, "input": object }`).
+- `finish`: completion metadata (`{ "finishReason": "stop" | "tool-calls" | "length" | "other", "usage": { "inputTokens": number, "outputTokens": number } }`).
+- `error`: mid-stream failure (`{ "code": "INVALID_KEY" | "PROVIDER_UNAVAILABLE", "message": string }`), closing the stream without leaking raw provider errors, stack traces, or decrypted keys.
+
+Example SSE stream:
+
+```text
+event: text-delta
+data: {"delta":"Checking "}
+
+event: tool-call
+data: {"toolCallId":"call_1","toolName":"users.list","input":{"limit":5}}
+
+event: finish
+data: {"finishReason":"tool-calls","usage":{"inputTokens":12,"outputTokens":8}}
+```
+
+Example mid-stream error frame:
+
+```text
+event: error
+data: {"code":"INVALID_KEY","message":"Provider rejected the API key"}
+```
 
 ## Running with Docker & Deployment
 
