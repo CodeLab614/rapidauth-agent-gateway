@@ -12,7 +12,7 @@ Guidelines for engineers and AI coding agents working in `rapidauth-agent-gatewa
 
 - Algorithm: **RSA-OAEP with SHA-256** using a 2048-bit RSA private key in PEM format (`AGENT_KEYS_PRIVATE_KEY`).
 - Environment values may encode newlines as literal `\n` escape sequences; the gateway normalizes them before loading the key.
-- The gateway derives the corresponding public key and computes its **SHA-256 hex digest** as `keyFingerprint` so callers can verify key alignment without exposing key material.
+- The gateway derives the corresponding public key, exports it as canonical **SPKI DER** bytes (`key.export({ type: 'spki', format: 'der' })`), and computes its lowercase 64-character **SHA-256 hex digest** as `keyFingerprint`. Using SPKI DER ensures `rapidauth-plugin-agent` and `rapidauth-agent-gateway` always compute the exact same fingerprint regardless of PEM whitespace or line endings, without exposing key material.
 - Decrypted provider API keys must **never** be logged, returned in HTTP responses, or persisted to disk.
 
 ### Authentication
@@ -73,4 +73,5 @@ bun run format        # Format repository files with Prettier
 bun run format:check  # Verify formatting without modifying files
 bun run test          # Run Vitest suite
 bun run test:coverage # Run Vitest with v8 coverage thresholds
+bun run keys:generate # Generate RSA-2048 keypair, keyFingerprint, and bearer token for .env
 ```
