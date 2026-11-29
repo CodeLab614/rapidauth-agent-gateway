@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 // Current HTTP contract and gateway version.
-export const GATEWAY_VERSION = '0.1.0';
+export const GATEWAY_VERSION = '0.2.0';
 
 // Closed list of supported LLM providers in v1.
 export const AGENT_PROVIDERS = ['anthropic', 'openai', 'google', 'openrouter'] as const;

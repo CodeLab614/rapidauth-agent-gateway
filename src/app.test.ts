@@ -2,6 +2,7 @@ import { HTTPException } from 'hono/http-exception';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createGatewayApp, type GatewayAppOptions } from './app';
+import type { StreamChatFn } from './chat/stream-chat';
 import {
   GATEWAY_VERSION,
   gatewayErrorSchema,
@@ -292,5 +293,159 @@ describe('createGatewayApp', () => {
       message: 'Internal gateway error',
     });
     expect(JSON.stringify(unexpectedBody)).not.toContain('decrypted-key-sk-live-secret');
+  });
+
+  it('rejects POST /v1/chat/stream with 401, 400, and 422 before starting SSE streaming', async () => {
+    const app = createTestApp();
+    const encryptedWithOtherKey = encryptApiKey(otherMaterial.publicKeyPem, 'sk-chat-wrong-key');
+
+    const unauth = await app.request('/v1/chat/stream', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'openai',
+        encryptedKey: encryptedWithOtherKey,
+        model: 'gpt-4.1',
+        messages: [{ role: 'user', content: 'Hello' }],
+      }),
+    });
+    expect(unauth.status).toBe(401);
+    expect(gatewayErrorSchema.parse(await unauth.json())).toEqual({
+      ok: false,
+      code: 'UNAUTHORIZED',
+      message: 'Unauthorized',
+    });
+
+    const invalidPayload = await app.request('/v1/chat/stream', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${keyMaterial.gatewayToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ provider: 'openai', encryptedKey: 'YWJj', model: '', messages: [] }),
+    });
+    expect(invalidPayload.status).toBe(400);
+    expect(gatewayErrorSchema.parse(await invalidPayload.json())).toEqual({
+      ok: false,
+      code: 'INVALID_REQUEST',
+      message: 'Invalid request payload',
+    });
+
+    const decryptFailed = await app.request('/v1/chat/stream', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${keyMaterial.gatewayToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        provider: 'openai',
+        encryptedKey: encryptedWithOtherKey,
+        model: 'gpt-4.1',
+        messages: [{ role: 'user', content: 'Hello' }],
+      }),
+    });
+    expect(decryptFailed.status).toBe(422);
+    const decryptBody = await decryptFailed.json();
+    expect(gatewayErrorSchema.parse(decryptBody)).toEqual({
+      ok: false,
+      code: 'DECRYPT_FAILED',
+      message: 'Failed to decrypt API key',
+    });
+    expect(JSON.stringify(decryptBody)).not.toContain('sk-chat-wrong-key');
+  });
+
+  it('completes an end-to-end encrypted key round-trip at POST /v1/chat/stream over SSE', async () => {
+    const plaintextKey = 'sk-ant-chat-e2e-secret';
+    const encryptedKey = encryptApiKey(keyMaterial.publicKeyPem, plaintextKey);
+    const streamChat = vi.fn<StreamChatFn>().mockImplementation(async function* () {
+      yield { event: 'text-delta', data: { delta: 'Hello ' } };
+      yield { event: 'text-delta', data: { delta: 'from gateway' } };
+      yield {
+        event: 'tool-call',
+        data: { toolCallId: 'call_e2e', toolName: 'users.list', input: { limit: 3 } },
+      };
+      yield {
+        event: 'finish',
+        data: { finishReason: 'tool-calls', usage: { inputTokens: 20, outputTokens: 11 } },
+      };
+    });
+
+    const app = createTestApp({ streamChat });
+    const response = await app.request('/v1/chat/stream', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${keyMaterial.gatewayToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        provider: 'anthropic',
+        encryptedKey,
+        model: 'claude-sonnet-4-6',
+        system: 'You are a RapidAuth assistant.',
+        messages: [{ role: 'user', content: 'List three users' }],
+        tools: [
+          {
+            name: 'users.list',
+            description: 'Lists workspace users',
+            inputSchema: { type: 'object', properties: { limit: { type: 'integer' } } },
+          },
+        ],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('text/event-stream; charset=utf-8');
+    expect(response.headers.get('cache-control')).toBe('no-cache, no-transform');
+    expect(response.headers.get('x-accel-buffering')).toBe('no');
+
+    const bodyText = await response.text();
+    expect(bodyText).toBe(
+      'event: text-delta\ndata: {"delta":"Hello "}\n\n' +
+        'event: text-delta\ndata: {"delta":"from gateway"}\n\n' +
+        'event: tool-call\ndata: {"toolCallId":"call_e2e","toolName":"users.list","input":{"limit":3}}\n\n' +
+        'event: finish\ndata: {"finishReason":"tool-calls","usage":{"inputTokens":20,"outputTokens":11}}\n\n',
+    );
+    expect(bodyText).not.toContain(plaintextKey);
+
+    expect(streamChat).toHaveBeenCalledTimes(1);
+    expect(streamChat.mock.calls[0]?.[0]).toMatchObject({
+      provider: 'anthropic',
+      apiKey: plaintextKey,
+      model: 'claude-sonnet-4-6',
+      system: 'You are a RapidAuth assistant.',
+    });
+  });
+
+  it('streams mid-stream SSE error events at POST /v1/chat/stream without leaking the decrypted key', async () => {
+    const plaintextKey = 'sk-google-bad-key-e2e';
+    const encryptedKey = encryptApiKey(keyMaterial.publicKeyPem, plaintextKey);
+    const streamChat = vi.fn<StreamChatFn>().mockImplementation(async function* () {
+      yield {
+        event: 'error',
+        data: { code: 'INVALID_KEY', message: 'Provider rejected the API key' },
+      };
+    });
+
+    const app = createTestApp({ streamChat });
+    const response = await app.request('/v1/chat/stream', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${keyMaterial.gatewayToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        provider: 'google',
+        encryptedKey,
+        model: 'gemini-2.5-flash',
+        messages: [{ role: 'user', content: 'Hello' }],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    const bodyText = await response.text();
+    expect(bodyText).toBe(
+      'event: error\ndata: {"code":"INVALID_KEY","message":"Provider rejected the API key"}\n\n',
+    );
+    expect(bodyText).not.toContain(plaintextKey);
   });
 });
