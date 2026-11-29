@@ -91,11 +91,21 @@ export const chatToolDefinitionSchema = z.object({
 // Tool definition supplied by the caller for model tool calling.
 export type ChatToolDefinition = z.infer<typeof chatToolDefinitionSchema>;
 
+// Closed list of unified reasoning effort levels supported across providers.
+export const REASONING_EFFORTS = ['auto', 'low', 'medium', 'high'] as const;
+
+// Zod schema for the optional unified reasoning effort level.
+export const reasoningEffortSchema = z.enum(REASONING_EFFORTS);
+
+// Unified reasoning effort level requested by the caller.
+export type ReasoningEffort = z.infer<typeof reasoningEffortSchema>;
+
 // Zod schema for POST /v1/chat/stream request payloads.
 export const chatStreamRequestSchema = z.object({
   provider: agentProviderSchema,
   encryptedKey: keyTestRequestSchema.shape.encryptedKey,
   model: z.string().trim().min(1).max(MAX_MODEL_ID_LENGTH),
+  reasoningEffort: reasoningEffortSchema.optional(),
   system: z.string().max(MAX_SYSTEM_PROMPT_LENGTH).optional(),
   messages: z.array(chatMessageSchema).min(1).max(MAX_CHAT_MESSAGES),
   tools: z

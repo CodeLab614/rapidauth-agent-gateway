@@ -8,8 +8,10 @@ import type {
   ChatSseEvent,
   ChatStreamErrorCode,
   ChatToolDefinition,
+  ReasoningEffort,
 } from './contract';
 import { buildSdkTools, createProviderLanguageModel, toSdkMessages } from './model-factory';
+import { buildReasoningProviderOptions } from './reasoning-options';
 
 // Safe error payload returned when a provider rejects the decrypted API key.
 const INVALID_KEY_STREAM_ERROR: { code: ChatStreamErrorCode; message: string } = {
@@ -28,6 +30,7 @@ export interface StreamChatParams {
   provider: AgentProvider;
   apiKey: string;
   model: string;
+  reasoningEffort?: ReasoningEffort;
   system?: string;
   messages: readonly ChatMessage[];
   tools?: readonly ChatToolDefinition[];
@@ -157,12 +160,20 @@ export async function* streamChatEvents(
     const model = createProviderLanguageModel(params.provider, params.apiKey, params.model);
     const messages = toSdkMessages(params.messages);
     const tools = params.tools?.length ? buildSdkTools(params.tools) : undefined;
+    const providerOptions = buildReasoningProviderOptions(params.provider, params.reasoningEffort);
 
     const result = streamTextFn({
       model,
       system: params.system,
       messages,
       tools,
+      ...(providerOptions
+        ? {
+            providerOptions: providerOptions as Parameters<
+              typeof streamText<ToolSet>
+            >[0]['providerOptions'],
+          }
+        : {}),
       abortSignal: params.abortSignal,
     });
 

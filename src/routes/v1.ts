@@ -140,6 +140,7 @@ export function createV1Router(options: V1RoutesOptions): Hono {
       provider: parsed.data.provider,
       apiKey: plaintextKey,
       model: parsed.data.model,
+      reasoningEffort: parsed.data.reasoningEffort,
       system: parsed.data.system,
       messages: parsed.data.messages,
       tools: parsed.data.tools,
