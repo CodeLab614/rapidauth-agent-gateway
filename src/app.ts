@@ -1,15 +1,28 @@
+import type { KeyObject } from 'node:crypto';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 
 import type { GatewayErrorResponse } from './contract';
+import type { verifyProviderKey } from './providers/verify-key';
+import { createV1Router } from './routes/v1';
+
+// Configuration options required to initialize the gateway Hono application.
+export interface GatewayAppOptions {
+  gatewayToken: string;
+  privateKey: KeyObject;
+  keyFingerprint: string;
+  verifyKey?: typeof verifyProviderKey;
+  fetchFn?: typeof fetch;
+  providerTimeoutMs?: number;
+}
 
 /**
  * Builds the gateway Hono application with standardized JSON error handling
- * and a versioned `/v1` router group ready for endpoint modules.
+ * and the versioned `/v1` router mounted.
  */
-export function createGatewayApp(): Hono {
+export function createGatewayApp(options: GatewayAppOptions): Hono {
   const app = new Hono();
-  const v1 = new Hono();
+  const v1 = createV1Router(options);
 
   app.route('/v1', v1);
 
