@@ -2,6 +2,7 @@ import type { KeyObject } from 'node:crypto';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 
+import type { StreamChatFn } from './chat/stream-chat';
 import type { GatewayErrorResponse } from './contract';
 import type { verifyProviderKey } from './providers/verify-key';
 import { createV1Router } from './routes/v1';
@@ -12,6 +13,7 @@ export interface GatewayAppOptions {
   privateKey: KeyObject;
   keyFingerprint: string;
   verifyKey?: typeof verifyProviderKey;
+  streamChat?: StreamChatFn;
   fetchFn?: typeof fetch;
   providerTimeoutMs?: number;
 }
