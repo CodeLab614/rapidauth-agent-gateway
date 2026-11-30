@@ -6,6 +6,18 @@ export const DEFAULT_GATEWAY_PORT = 4100;
 // Minimum length required for AGENT_GATEWAY_TOKEN after trimming.
 export const MIN_GATEWAY_TOKEN_LENGTH = 16;
 
+// Default Whisper model used for local speech-to-text.
+export const DEFAULT_STT_MODEL = 'onnx-community/whisper-small';
+
+// Default OpenAI transcription model used with the user's OpenAI key.
+export const DEFAULT_STT_OPENAI_MODEL = 'gpt-4o-mini-transcribe';
+
+// Default Gemini model used for transcription with the user's Google key.
+export const DEFAULT_STT_GOOGLE_MODEL = 'gemini-2.5-flash';
+
+// Default directory where downloaded speech-to-text models are cached.
+export const DEFAULT_STT_CACHE_DIR = '.cache/stt-models';
+
 // Maximum valid TCP port number.
 const MAX_PORT = 65535;
 
@@ -17,6 +29,12 @@ export interface GatewayEnv {
   port: number;
   gatewayToken: string;
   privateKeyPem: string;
+  sttEnabled: boolean;
+  sttModel: string;
+  sttCacheDir: string;
+  sttWarmup: boolean;
+  sttOpenaiModel: string;
+  sttGoogleModel: string;
 }
 
 /**
@@ -58,6 +76,34 @@ const portSchema = z
   })
   .transform((trimmed) => (trimmed === '' ? DEFAULT_GATEWAY_PORT : Number.parseInt(trimmed, 10)));
 
+/**
+ * Builds a schema for an optional boolean flag that accepts `true` or `false`
+ * (case-insensitive, trimmed) and falls back to a default when unset or blank.
+ */
+function booleanFlagSchema(name: string, defaultValue: boolean) {
+  return z
+    .string()
+    .optional()
+    .transform((raw) => (raw === undefined ? '' : raw.trim().toLowerCase()))
+    .superRefine((value, ctx) => {
+      if (value !== '' && value !== 'true' && value !== 'false') {
+        ctx.addIssue({ code: 'custom', message: `${name} must be "true" or "false"` });
+      }
+    })
+    .transform((value) => (value === '' ? defaultValue : value === 'true'));
+}
+
+/**
+ * Builds a schema for an optional string setting that is trimmed and replaced
+ * by a default when unset or blank.
+ */
+function stringWithDefaultSchema(defaultValue: string) {
+  return z
+    .string()
+    .optional()
+    .transform((raw) => raw?.trim() || defaultValue);
+}
+
 const gatewayEnvSchema = z.object({
   PORT: portSchema,
   AGENT_GATEWAY_TOKEN: z
@@ -72,6 +118,12 @@ const gatewayEnvSchema = z.object({
     .refine((value) => value.includes('BEGIN') && value.includes('PRIVATE KEY'), {
       message: 'AGENT_KEYS_PRIVATE_KEY must be a PEM-encoded private key',
     }),
+  AGENT_STT_ENABLED: booleanFlagSchema('AGENT_STT_ENABLED', true),
+  AGENT_STT_MODEL: stringWithDefaultSchema(DEFAULT_STT_MODEL),
+  AGENT_STT_CACHE_DIR: stringWithDefaultSchema(DEFAULT_STT_CACHE_DIR),
+  AGENT_STT_WARMUP: booleanFlagSchema('AGENT_STT_WARMUP', false),
+  AGENT_STT_OPENAI_MODEL: stringWithDefaultSchema(DEFAULT_STT_OPENAI_MODEL),
+  AGENT_STT_GOOGLE_MODEL: stringWithDefaultSchema(DEFAULT_STT_GOOGLE_MODEL),
 });
 
 /**
@@ -83,6 +135,12 @@ export function parseGatewayEnv(env: Record<string, string | undefined>): Gatewa
     PORT: env.PORT,
     AGENT_GATEWAY_TOKEN: env.AGENT_GATEWAY_TOKEN,
     AGENT_KEYS_PRIVATE_KEY: env.AGENT_KEYS_PRIVATE_KEY,
+    AGENT_STT_ENABLED: env.AGENT_STT_ENABLED,
+    AGENT_STT_MODEL: env.AGENT_STT_MODEL,
+    AGENT_STT_CACHE_DIR: env.AGENT_STT_CACHE_DIR,
+    AGENT_STT_WARMUP: env.AGENT_STT_WARMUP,
+    AGENT_STT_OPENAI_MODEL: env.AGENT_STT_OPENAI_MODEL,
+    AGENT_STT_GOOGLE_MODEL: env.AGENT_STT_GOOGLE_MODEL,
   });
 
   if (!result.success) {
@@ -94,5 +152,11 @@ export function parseGatewayEnv(env: Record<string, string | undefined>): Gatewa
     port: result.data.PORT,
     gatewayToken: result.data.AGENT_GATEWAY_TOKEN,
     privateKeyPem: result.data.AGENT_KEYS_PRIVATE_KEY,
+    sttEnabled: result.data.AGENT_STT_ENABLED,
+    sttModel: result.data.AGENT_STT_MODEL,
+    sttCacheDir: result.data.AGENT_STT_CACHE_DIR,
+    sttWarmup: result.data.AGENT_STT_WARMUP,
+    sttOpenaiModel: result.data.AGENT_STT_OPENAI_MODEL,
+    sttGoogleModel: result.data.AGENT_STT_GOOGLE_MODEL,
   };
 }

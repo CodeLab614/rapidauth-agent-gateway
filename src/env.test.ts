@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { DEFAULT_GATEWAY_PORT, normalizePem, parseGatewayEnv } from './env';
+import {
+  DEFAULT_GATEWAY_PORT,
+  DEFAULT_STT_CACHE_DIR,
+  DEFAULT_STT_GOOGLE_MODEL,
+  DEFAULT_STT_MODEL,
+  DEFAULT_STT_OPENAI_MODEL,
+  normalizePem,
+  parseGatewayEnv,
+} from './env';
 
 const VALID_TOKEN = 'gateway-token-0123456789abcdef';
 const VALID_PEM_ESCAPED =
@@ -34,7 +42,70 @@ describe('parseGatewayEnv', () => {
       port: DEFAULT_GATEWAY_PORT,
       gatewayToken: VALID_TOKEN,
       privateKeyPem: VALID_PEM_MULTILINE,
+      sttEnabled: true,
+      sttModel: DEFAULT_STT_MODEL,
+      sttCacheDir: DEFAULT_STT_CACHE_DIR,
+      sttWarmup: false,
+      sttOpenaiModel: DEFAULT_STT_OPENAI_MODEL,
+      sttGoogleModel: DEFAULT_STT_GOOGLE_MODEL,
     });
+  });
+
+  it('parses speech-to-text settings', () => {
+    const parsed = parseGatewayEnv({
+      AGENT_GATEWAY_TOKEN: VALID_TOKEN,
+      AGENT_KEYS_PRIVATE_KEY: VALID_PEM_MULTILINE,
+      AGENT_STT_ENABLED: ' FALSE ',
+      AGENT_STT_MODEL: ' onnx-community/whisper-tiny ',
+      AGENT_STT_CACHE_DIR: '/data/models',
+      AGENT_STT_WARMUP: 'true',
+      AGENT_STT_OPENAI_MODEL: 'whisper-1',
+      AGENT_STT_GOOGLE_MODEL: 'gemini-2.5-pro',
+    });
+
+    expect(parsed).toMatchObject({
+      sttEnabled: false,
+      sttModel: 'onnx-community/whisper-tiny',
+      sttCacheDir: '/data/models',
+      sttWarmup: true,
+      sttOpenaiModel: 'whisper-1',
+      sttGoogleModel: 'gemini-2.5-pro',
+    });
+  });
+
+  it('falls back to speech-to-text defaults when settings are blank', () => {
+    const parsed = parseGatewayEnv({
+      AGENT_GATEWAY_TOKEN: VALID_TOKEN,
+      AGENT_KEYS_PRIVATE_KEY: VALID_PEM_MULTILINE,
+      AGENT_STT_ENABLED: '  ',
+      AGENT_STT_MODEL: '  ',
+      AGENT_STT_CACHE_DIR: '',
+      AGENT_STT_WARMUP: '',
+    });
+
+    expect(parsed).toMatchObject({
+      sttEnabled: true,
+      sttModel: DEFAULT_STT_MODEL,
+      sttCacheDir: DEFAULT_STT_CACHE_DIR,
+      sttWarmup: false,
+    });
+  });
+
+  it('rejects non-boolean speech-to-text flags', () => {
+    expect(() =>
+      parseGatewayEnv({
+        AGENT_GATEWAY_TOKEN: VALID_TOKEN,
+        AGENT_KEYS_PRIVATE_KEY: VALID_PEM_MULTILINE,
+        AGENT_STT_ENABLED: 'yes',
+      }),
+    ).toThrow(/AGENT_STT_ENABLED must be "true" or "false"/);
+    expect(() =>
+      parseGatewayEnv({
+        AGENT_GATEWAY_TOKEN: VALID_TOKEN,
+        AGENT_KEYS_PRIVATE_KEY: VALID_PEM_MULTILINE,
+        AGENT_STT_WARMUP: '1',
+      }),
+    ).toThrow(/AGENT_STT_WARMUP must be "true" or "false"/);
   });
 
   it('accepts an explicit PORT and falls back to default when PORT is blank', () => {

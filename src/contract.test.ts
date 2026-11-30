@@ -16,7 +16,7 @@ import {
 
 describe('contract', () => {
   it('exports the expected gateway version and closed enums', () => {
-    expect(GATEWAY_VERSION).toBe('0.2.0');
+    expect(GATEWAY_VERSION).toBe('0.3.0');
     expect(AGENT_PROVIDERS).toEqual(['anthropic', 'openai', 'google', 'openrouter']);
     expect(GATEWAY_ERROR_CODES).toEqual([
       'INVALID_REQUEST',
@@ -24,6 +24,8 @@ describe('contract', () => {
       'DECRYPT_FAILED',
       'INVALID_KEY',
       'PROVIDER_UNAVAILABLE',
+      'AUDIO_TOO_LONG',
+      'TRANSCRIPTION_UNAVAILABLE',
     ]);
   });
 

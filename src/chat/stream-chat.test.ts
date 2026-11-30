@@ -490,5 +490,36 @@ describe('stream-chat', () => {
       );
       expect(payload).not.toContain(secret);
     });
+
+    it('forwards providerOptions when an explicit reasoningEffort is supplied', async () => {
+      const streamTextFn = mockStreamText([
+        { type: 'text-delta', id: '1', text: 'Done' },
+        {
+          type: 'finish',
+          finishReason: 'stop',
+          rawFinishReason: 'stop',
+          totalUsage: makeUsage(1, 1),
+        },
+      ]);
+
+      await collectEvents(
+        streamChatEvents(
+          {
+            provider: 'openai',
+            apiKey: 'sk-test-reasoning',
+            model: 'o4-mini',
+            reasoningEffort: 'high',
+            messages: [{ role: 'user', content: 'Solve this' }],
+          },
+          { streamTextFn },
+        ),
+      );
+
+      expect(streamTextFn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providerOptions: { openai: { reasoningEffort: 'high' } },
+        }),
+      );
+    });
   });
 });

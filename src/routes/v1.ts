@@ -1,5 +1,6 @@
 import type { KeyObject } from 'node:crypto';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 
 import { createBearerAuthMiddleware } from '../auth/bearer';
 import { chatStreamRequestSchema } from '../chat/contract';
@@ -12,7 +13,14 @@ import {
   type KeyTestSuccessResponse,
 } from '../contract';
 import { decryptApiKey } from '../crypto/keys';
+import { DEFAULT_STT_GOOGLE_MODEL, DEFAULT_STT_OPENAI_MODEL } from '../env';
 import { verifyProviderKey } from '../providers/verify-key';
+import { transcriptionRequestSchema, type TranscriptionSuccessResponse } from '../stt/contract';
+import type { cloudTranscribe, CloudModelDefaults } from '../stt/cloud-transcribe';
+import { dictate, DictationUnavailableError } from '../stt/dictate';
+import { decodePcm16Base64, MAX_AUDIO_BODY_BYTES } from '../stt/pcm';
+import { pcm16ToWav } from '../stt/wav';
+import type { Transcriber } from '../stt/transcriber';
 
 // Dependencies required to construct the versioned `/v1` router.
 export interface V1RoutesOptions {
@@ -23,11 +31,16 @@ export interface V1RoutesOptions {
   streamChat?: StreamChatFn;
   fetchFn?: typeof fetch;
   providerTimeoutMs?: number;
+  transcriber?: Transcriber;
+  sttDefaults?: CloudModelDefaults;
+  cloudTranscribe?: typeof cloudTranscribe;
+  warn?: (message: string) => void;
 }
 
 /**
  * Creates the `/v1` Hono router exposing the public health endpoint and the
- * Bearer-protected provider key verification and streaming chat endpoints.
+ * Bearer-protected provider key verification, streaming chat and audio
+ * transcription endpoints.
  */
 export function createV1Router(options: V1RoutesOptions): Hono {
   const v1 = new Hono();
@@ -140,6 +153,7 @@ export function createV1Router(options: V1RoutesOptions): Hono {
       provider: parsed.data.provider,
       apiKey: plaintextKey,
       model: parsed.data.model,
+      reasoningEffort: parsed.data.reasoningEffort,
       system: parsed.data.system,
       messages: parsed.data.messages,
       tools: parsed.data.tools,
@@ -155,6 +169,96 @@ export function createV1Router(options: V1RoutesOptions): Hono {
       },
     });
   });
+
+  v1.post(
+    '/audio/transcriptions',
+    bearerAuth,
+    bodyLimit({
+      maxSize: MAX_AUDIO_BODY_BYTES,
+      onError: (c) => {
+        const body: GatewayErrorResponse = {
+          ok: false,
+          code: 'AUDIO_TOO_LONG',
+          message: 'Audio exceeds the maximum duration',
+        };
+        return c.json(body, 413);
+      },
+    }),
+    async (c) => {
+      let rawBody: unknown;
+      try {
+        rawBody = await c.req.json();
+      } catch {
+        const body: GatewayErrorResponse = {
+          ok: false,
+          code: 'INVALID_REQUEST',
+          message: 'Request body must be valid JSON',
+        };
+        return c.json(body, 400);
+      }
+
+      const parsed = transcriptionRequestSchema.safeParse(rawBody);
+      if (!parsed.success) {
+        const body: GatewayErrorResponse = {
+          ok: false,
+          code: 'INVALID_REQUEST',
+          message: 'Invalid request payload',
+        };
+        return c.json(body, 400);
+      }
+
+      const decoded = decodePcm16Base64(parsed.data.audio);
+      if (!decoded.ok) {
+        const tooLong = decoded.reason === 'too-long';
+        const body: GatewayErrorResponse = {
+          ok: false,
+          code: tooLong ? 'AUDIO_TOO_LONG' : 'INVALID_REQUEST',
+          message: tooLong ? 'Audio exceeds the maximum duration' : 'Invalid audio payload',
+        };
+        return c.json(body, tooLong ? 413 : 400);
+      }
+
+      try {
+        const result = await dictate(
+          {
+            privateKey: options.privateKey,
+            local: options.transcriber,
+            defaults: options.sttDefaults ?? {
+              openaiModel: DEFAULT_STT_OPENAI_MODEL,
+              googleModel: DEFAULT_STT_GOOGLE_MODEL,
+            },
+            cloud: options.cloudTranscribe,
+            warn: options.warn,
+          },
+          {
+            samples: decoded.samples,
+            wav: pcm16ToWav(decoded.pcm),
+            language: parsed.data.language,
+            provider: parsed.data.provider,
+            encryptedKey: parsed.data.encryptedKey,
+            model: parsed.data.model,
+          },
+        );
+        const body: TranscriptionSuccessResponse = {
+          ok: true,
+          text: result.text.trim(),
+          language: result.language,
+          engine: result.engine,
+        };
+        return c.json(body, 200);
+      } catch (error) {
+        const body: GatewayErrorResponse = {
+          ok: false,
+          code: 'TRANSCRIPTION_UNAVAILABLE',
+          message:
+            error instanceof DictationUnavailableError
+              ? 'Transcription is not available'
+              : 'Transcription failed',
+        };
+        return c.json(body, 503);
+      }
+    },
+  );
 
   return v1;
 }

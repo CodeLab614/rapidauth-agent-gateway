@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 // Current HTTP contract and gateway version.
-export const GATEWAY_VERSION = '0.2.0';
+export const GATEWAY_VERSION = '0.3.0';
 
 // Closed list of supported LLM providers in v1.
 export const AGENT_PROVIDERS = ['anthropic', 'openai', 'google', 'openrouter'] as const;
@@ -13,6 +13,8 @@ export const GATEWAY_ERROR_CODES = [
   'DECRYPT_FAILED',
   'INVALID_KEY',
   'PROVIDER_UNAVAILABLE',
+  'AUDIO_TOO_LONG',
+  'TRANSCRIPTION_UNAVAILABLE',
 ] as const;
 
 // Maximum allowed character length for a base64-encoded encrypted API key payload.

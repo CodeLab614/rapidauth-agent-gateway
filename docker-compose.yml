@@ -8,6 +8,8 @@ services:
     ports:
       - '${PORT:-4100}:${PORT:-4100}'
     restart: unless-stopped
+    volumes:
+      - stt-models:/app/.cache/stt-models
     healthcheck:
       test:
         [
@@ -20,3 +22,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+volumes:
+  stt-models:
