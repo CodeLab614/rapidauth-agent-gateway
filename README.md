@@ -79,8 +79,10 @@ Expected response:
 | `AGENT_KEYS_PRIVATE_KEY` | Yes      | —                              | 2048-bit RSA private key in PEM format (`PKCS#8` or `PKCS#1`). Single-line `.env` values with literal `\n` escapes are normalized automatically. |
 | `PORT`                   | No       | `4100`                         | TCP port the HTTP server listens on. Must be an integer between `1` and `65535`.                                                                 |
 | `AGENT_STT_ENABLED`      | No       | `true`                         | Enables local speech-to-text on `POST /v1/audio/transcriptions`. When `false` the endpoint answers `503 TRANSCRIPTION_UNAVAILABLE`.              |
-| `AGENT_STT_MODEL`        | No       | `onnx-community/whisper-small` | Hugging Face ONNX Whisper model used for transcription.                                                                                          |
-| `AGENT_STT_CACHE_DIR`    | No       | `.cache/stt-models`            | Directory where downloaded models are cached (a volume in Docker Compose).                                                                       |
+| `AGENT_STT_ENGINE`       | No       | `parakeet`                     | Local engine: `parakeet` (NVIDIA Parakeet TDT 0.6B v3 int8 with Silero VAD) or `whisper` (Transformers.js).                                      |
+| `AGENT_STT_MAX_SESSIONS` | No       | `4`                            | Maximum concurrent live dictation sessions, from `1` to `32`.                                                                                    |
+| `AGENT_STT_MODEL`        | No       | `onnx-community/whisper-small` | Hugging Face ONNX Whisper model used only when `AGENT_STT_ENGINE=whisper`.                                                                       |
+| `AGENT_STT_CACHE_DIR`    | No       | `.cache/stt-models`            | Directory where Parakeet, Silero VAD, and Whisper models are cached (a volume in Docker Compose).                                                |
 | `AGENT_STT_OPENAI_MODEL` | No       | `gpt-4o-mini-transcribe`       | Audio transcription model used with the user's OpenAI key for dictation.                                                                         |
 | `AGENT_STT_GOOGLE_MODEL` | No       | `gemini-2.5-flash`             | Gemini model used with the user's Google key for dictation (unless the request names a `gemini*` model).                                         |
 | `AGENT_STT_WARMUP`       | No       | `false`                        | When `true`, starts loading the model at boot (non-blocking) instead of on the first dictation request.                                          |
@@ -299,7 +301,7 @@ data: {"code":"INVALID_KEY","message":"Provider rejected the API key"}
 
 #### `POST /v1/audio/transcriptions`
 
-Dictation. By default the gateway uses the user's own connected provider when it can transcribe audio (`openai`, `google`, `openrouter`) and falls back to a local Whisper model (via `@huggingface/transformers` and ONNX Runtime), which needs no API key. Anthropic has no audio input or speech-to-text API, so it never transcribes; with an Anthropic chat key the local model is used. Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
+Dictation. By default the gateway uses the user's own connected provider when it can transcribe audio (`openai`, `google`, `openrouter`) and falls back to local Parakeet TDT 0.6B v3 int8 with Silero VAD (`sherpa-onnx-node`), which needs no API key. Set `AGENT_STT_ENGINE=whisper` to use the existing Whisper engine instead. Anthropic has no audio input or speech-to-text API, so it never transcribes; with an Anthropic chat key the local model is used. Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
 
 Request body (strict JSON object):
 
@@ -319,7 +321,7 @@ Success `200`: `{ "ok": true, "text": "...", "language": "en", "engine": "local"
 
 Operational notes:
 
-- The model loads lazily on the first request and is downloaded from Hugging Face into `AGENT_STT_CACHE_DIR` (about 1 GB for the default `whisper-small`, roughly 1 s per phrase on CPU; `onnx-community/whisper-base` is about 280 MB and less accurate), so the first request is slow (several seconds to minutes depending on the network). Set `AGENT_STT_WARMUP=true` to load it at boot, and keep the cache directory on a persistent volume.
+- The selected local model loads lazily on the first request. Parakeet and Silero VAD are downloaded from the `k2-fsa/sherpa-onnx` `asr-models` GitHub release into `AGENT_STT_CACHE_DIR` and SHA-256 checked before installation; keep the directory on a persistent volume. `AGENT_STT_WARMUP=true` loads the selected engine at boot. Whisper continues to use the Hugging Face cache configured by `AGENT_STT_MODEL`.
 - Inference runs on the CPU, one request at a time (requests queue), so concurrent dictation uses at most one core-heavy job.
 - A recording with only silence may come back as filler text such as `you`; the client should ignore very short results from silent input.
 

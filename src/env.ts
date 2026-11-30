@@ -9,6 +9,12 @@ export const MIN_GATEWAY_TOKEN_LENGTH = 16;
 // Default Whisper model used for local speech-to-text.
 export const DEFAULT_STT_MODEL = 'onnx-community/whisper-small';
 
+// Default local speech-to-text engine.
+export const DEFAULT_STT_ENGINE = 'parakeet';
+
+// Default maximum number of concurrent live dictation sessions.
+export const DEFAULT_STT_MAX_SESSIONS = 4;
+
 // Default OpenAI transcription model used with the user's OpenAI key.
 export const DEFAULT_STT_OPENAI_MODEL = 'gpt-4o-mini-transcribe';
 
@@ -21,6 +27,9 @@ export const DEFAULT_STT_CACHE_DIR = '.cache/stt-models';
 // Maximum valid TCP port number.
 const MAX_PORT = 65535;
 
+// Maximum allowed number of concurrent live dictation sessions.
+const MAX_STT_SESSIONS = 32;
+
 // Matches an unsigned base-10 integer string.
 const DIGITS_ONLY_PATTERN = /^\d+$/;
 
@@ -31,6 +40,8 @@ export interface GatewayEnv {
   privateKeyPem: string;
   sttEnabled: boolean;
   sttModel: string;
+  sttEngine: 'parakeet' | 'whisper';
+  sttMaxSessions: number;
   sttCacheDir: string;
   sttWarmup: boolean;
   sttOpenaiModel: string;
@@ -76,6 +87,30 @@ const portSchema = z
   })
   .transform((trimmed) => (trimmed === '' ? DEFAULT_GATEWAY_PORT : Number.parseInt(trimmed, 10)));
 
+// Parses AGENT_STT_MAX_SESSIONS as a validated integer bounded from 1 to 32.
+const sttMaxSessionsSchema = z
+  .string()
+  .optional()
+  .transform((raw) => raw?.trim() ?? '')
+  .superRefine((value, ctx) => {
+    if (value === '') return;
+    if (!DIGITS_ONLY_PATTERN.test(value)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'AGENT_STT_MAX_SESSIONS must be an integer between 1 and 32',
+      });
+      return;
+    }
+    const parsed = Number.parseInt(value, 10);
+    if (parsed < 1 || parsed > MAX_STT_SESSIONS) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'AGENT_STT_MAX_SESSIONS must be an integer between 1 and 32',
+      });
+    }
+  })
+  .transform((value) => (value === '' ? DEFAULT_STT_MAX_SESSIONS : Number.parseInt(value, 10)));
+
 /**
  * Builds a schema for an optional boolean flag that accepts `true` or `false`
  * (case-insensitive, trimmed) and falls back to a default when unset or blank.
@@ -120,6 +155,11 @@ const gatewayEnvSchema = z.object({
     }),
   AGENT_STT_ENABLED: booleanFlagSchema('AGENT_STT_ENABLED', true),
   AGENT_STT_MODEL: stringWithDefaultSchema(DEFAULT_STT_MODEL),
+  AGENT_STT_ENGINE: z
+    .enum(['parakeet', 'whisper'])
+    .optional()
+    .transform((value) => value ?? DEFAULT_STT_ENGINE),
+  AGENT_STT_MAX_SESSIONS: sttMaxSessionsSchema,
   AGENT_STT_CACHE_DIR: stringWithDefaultSchema(DEFAULT_STT_CACHE_DIR),
   AGENT_STT_WARMUP: booleanFlagSchema('AGENT_STT_WARMUP', false),
   AGENT_STT_OPENAI_MODEL: stringWithDefaultSchema(DEFAULT_STT_OPENAI_MODEL),
@@ -137,6 +177,8 @@ export function parseGatewayEnv(env: Record<string, string | undefined>): Gatewa
     AGENT_KEYS_PRIVATE_KEY: env.AGENT_KEYS_PRIVATE_KEY,
     AGENT_STT_ENABLED: env.AGENT_STT_ENABLED,
     AGENT_STT_MODEL: env.AGENT_STT_MODEL,
+    AGENT_STT_ENGINE: env.AGENT_STT_ENGINE,
+    AGENT_STT_MAX_SESSIONS: env.AGENT_STT_MAX_SESSIONS,
     AGENT_STT_CACHE_DIR: env.AGENT_STT_CACHE_DIR,
     AGENT_STT_WARMUP: env.AGENT_STT_WARMUP,
     AGENT_STT_OPENAI_MODEL: env.AGENT_STT_OPENAI_MODEL,
@@ -154,6 +196,8 @@ export function parseGatewayEnv(env: Record<string, string | undefined>): Gatewa
     privateKeyPem: result.data.AGENT_KEYS_PRIVATE_KEY,
     sttEnabled: result.data.AGENT_STT_ENABLED,
     sttModel: result.data.AGENT_STT_MODEL,
+    sttEngine: result.data.AGENT_STT_ENGINE,
+    sttMaxSessions: result.data.AGENT_STT_MAX_SESSIONS,
     sttCacheDir: result.data.AGENT_STT_CACHE_DIR,
     sttWarmup: result.data.AGENT_STT_WARMUP,
     sttOpenaiModel: result.data.AGENT_STT_OPENAI_MODEL,

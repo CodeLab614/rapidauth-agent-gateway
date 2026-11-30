@@ -82,7 +82,9 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
   - When `language` is omitted the gateway detects `en` or `es` (one decoder pass over the first 30 s); when provided it is forced.
   - With a provider the user's own key transcribes; on any failure (or decrypt error) the gateway falls back to local Whisper, and answers `503` only if local STT is disabled too.
   - Success `200`: `{ ok: true, text, language?, engine: "openai" | "google" | "openrouter" | "local" }`. Errors: `400` `INVALID_REQUEST`, `401` `UNAUTHORIZED`, `413` `AUDIO_TOO_LONG`, `503` `TRANSCRIPTION_UNAVAILABLE`.
-  - Runs a local Whisper model (`@huggingface/transformers`) configured by `AGENT_STT_ENABLED`, `AGENT_STT_MODEL`, `AGENT_STT_CACHE_DIR`, `AGENT_STT_WARMUP`, `AGENT_STT_OPENAI_MODEL`, `AGENT_STT_GOOGLE_MODEL`.
+  - Runs local Parakeet TDT 0.6B v3 int8 with Silero VAD through `sherpa-onnx-node` by default; `AGENT_STT_ENGINE=whisper` selects the existing Whisper model (`@huggingface/transformers`).
+  - `AGENT_STT_CACHE_DIR` stores local models, `AGENT_STT_WARMUP` loads the selected engine at startup, and `AGENT_STT_MAX_SESSIONS` limits live dictation sessions to an integer from 1 to 32 (default 4).
+  - Download URLs and SHA-256 checksums for Parakeet and Silero are pinned in `src/stt/parakeet-models.ts`; installs use temporary files and atomic rename.
 
 ## Code & Repository Rules
 
