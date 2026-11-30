@@ -370,7 +370,7 @@ Success is `202 { "ok": true }`, even when Langfuse is disabled. Invalid JSON or
 
 #### `POST /v1/telemetry/scores`
 
-Bearer-protected endpoint accepting `{ "turnId", "sessionId", "userId", "name": "user-feedback", "value": 1 | -1, "comment?" }`. Comments are limited to 500 characters. The gateway creates a numeric Langfuse score attached to trace `turnId` and returns `202 { "ok": true }`, also when Langfuse is disabled. Invalid JSON or schema returns `400 INVALID_REQUEST`.
+Bearer-protected endpoint accepting `{ "turnId", "sessionId", "userId", "name": "user-feedback", "value": 1 | -1, "comment?" }`. Comments are limited to 500 characters. The gateway creates a numeric Langfuse score attached to trace `turnId` (forwarding only `traceId` as the association) and returns `202 { "ok": true }`, also when Langfuse is disabled. Invalid JSON or schema returns `400 INVALID_REQUEST`.
 
 #### `POST /v1/audio/transcriptions`
 

@@ -49,7 +49,6 @@ describe('Langfuse score delivery', () => {
         },
         body: JSON.stringify({
           traceId: score.turnId,
-          sessionId: score.sessionId,
           name: score.name,
           value: score.value,
           dataType: 'NUMERIC',
@@ -58,6 +57,8 @@ describe('Langfuse score delivery', () => {
         signal: expect.any(AbortSignal),
       }),
     );
+    const [, request] = vi.mocked(fetchScore).mock.calls[0]!;
+    expect(JSON.parse(String(request?.body))).not.toHaveProperty('sessionId');
     timeoutSpy.mockRestore();
   });
 
@@ -72,13 +73,14 @@ describe('Langfuse score delivery', () => {
       expect.objectContaining({
         body: JSON.stringify({
           traceId: score.turnId,
-          sessionId: score.sessionId,
           name: score.name,
           value: 1,
           dataType: 'NUMERIC',
         }),
       }),
     );
+    const [, request] = vi.mocked(fetchScore).mock.calls[0]!;
+    expect(JSON.parse(String(request?.body))).not.toHaveProperty('sessionId');
   });
 
   it('warns safely when the score endpoint responds with a non-success status', async () => {

@@ -3,7 +3,6 @@ import type { TelemetryScoreRequest } from './contract';
 // The observation payload accepted by the Langfuse public score endpoint.
 interface SingleScorePayload {
   traceId: string;
-  sessionId?: string;
   name: string;
   value: number;
   dataType: 'NUMERIC';
@@ -57,7 +56,6 @@ export function createScoreSender({
       try {
         const payload: SingleScorePayload = {
           traceId: params.turnId,
-          sessionId: params.sessionId,
           name: params.name,
           value: params.value,
           dataType: 'NUMERIC',
