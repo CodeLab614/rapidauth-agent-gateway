@@ -94,4 +94,66 @@ describe('ensureParakeetModels', () => {
 
     expect(await readFile(destination, 'utf8')).toBe(content);
   });
+
+  it('rejects unsuccessful and bodyless model responses', async () => {
+    const cacheDir = await makeCache();
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+        .mockResolvedValueOnce(new Response(null)),
+    );
+
+    await expect(
+      downloadVerifiedModel('https://models.example/model', join(cacheDir, 'failed'), 'unused'),
+    ).rejects.toThrow('Speech model download failed');
+    await expect(
+      downloadVerifiedModel('https://models.example/model', join(cacheDir, 'empty'), 'unused'),
+    ).rejects.toThrow('Speech model download failed');
+  });
+
+  it('cleans up after the default archive extractor rejects an invalid archive', async () => {
+    const cacheDir = await makeCache();
+    const download = vi.fn(async (_url: string, destination: string) => {
+      await writeFile(destination, 'not a tar archive');
+    });
+
+    await expect(ensureParakeetModels(cacheDir, { download })).rejects.toThrow();
+    expect(await import('node:fs/promises').then(({ readdir }) => readdir(cacheDir))).toEqual([]);
+  });
+
+  it('rejects incomplete extracted model archives and removes their staging data', async () => {
+    const cacheDir = await makeCache();
+    const download = vi.fn(async (_url: string, destination: string) => {
+      await writeFile(destination, 'archive');
+    });
+    const extract = vi.fn(async () => undefined);
+
+    await expect(ensureParakeetModels(cacheDir, { download, extract })).rejects.toThrow(
+      'Speech model archive is incomplete',
+    );
+    expect(await import('node:fs/promises').then(({ readdir }) => readdir(cacheDir))).toEqual([]);
+  });
+
+  it('removes the temporary VAD file when its download fails', async () => {
+    const cacheDir = await makeCache();
+    const modelDir = join(cacheDir, 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8');
+    await mkdir(modelDir);
+    await Promise.all(
+      ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt'].map((file) =>
+        writeFile(join(modelDir, file), file),
+      ),
+    );
+    const download = vi.fn(async () => {
+      throw new Error('VAD download failed');
+    });
+
+    await expect(ensureParakeetModels(cacheDir, { download })).rejects.toThrow(
+      'VAD download failed',
+    );
+    expect(await import('node:fs/promises').then(({ readdir }) => readdir(cacheDir))).toEqual([
+      'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8',
+    ]);
+  });
 });
