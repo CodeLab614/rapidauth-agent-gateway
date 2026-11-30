@@ -115,6 +115,12 @@ describe('live dictation routes', () => {
       body: '{',
     });
     expect(malformedFinish.status).toBe(400);
+    const invalidFinish = await unavailable.request('/sessions/s/finish', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ subject: '' }),
+    });
+    expect(invalidFinish.status).toBe(400);
     const malformedCancel = await unavailable.request('/sessions/s/cancel', {
       method: 'POST',
       headers,

@@ -45,6 +45,26 @@ export interface ParakeetEngineDependencies {
   loadApi?: () => ParakeetNativeApi;
 }
 
+/**
+ * Resolves injectable loaders without invoking the model cache or native addon.
+ */
+export function resolveParakeetEngineDependencies(
+  dependencies: ParakeetEngineDependencies,
+): Required<ParakeetEngineDependencies> {
+  return {
+    loadModels: dependencies.loadModels ?? ensureParakeetModels,
+    loadApi: dependencies.loadApi ?? loadParakeetNativeApi,
+  };
+}
+
+/**
+ * Loads the native addon only when the Parakeet engine is selected.
+ */
+export function loadParakeetNativeApi(): ParakeetNativeApi {
+  const require = createRequire(import.meta.url);
+  return require('sherpa-onnx-node') as ParakeetNativeApi;
+}
+
 // Loaded native package and recognizer paths shared by all sessions.
 interface ParakeetRuntime {
   api: ParakeetNativeApi;
@@ -103,20 +123,14 @@ export function createParakeetEngine(
   cacheDir: string,
   dependencies: ParakeetEngineDependencies = {},
 ): ParakeetEngine {
-  const loadModels = dependencies.loadModels ?? ensureParakeetModels;
-  const loadApi =
-    dependencies.loadApi ??
-    (() => {
-      const require = createRequire(import.meta.url);
-      return require('sherpa-onnx-node') as ParakeetNativeApi;
-    });
+  const { loadModels, loadApi } = resolveParakeetEngineDependencies(dependencies);
   let runtimePromise: Promise<ParakeetRuntime> | null = null;
   const getRuntime = (): Promise<ParakeetRuntime> => {
     if (runtimePromise === null) {
       const pending = loadParakeetRuntime(cacheDir, loadModels, loadApi);
       runtimePromise = pending;
       pending.catch(() => {
-        if (runtimePromise === pending) runtimePromise = null;
+        runtimePromise = null;
       });
     }
     return runtimePromise;

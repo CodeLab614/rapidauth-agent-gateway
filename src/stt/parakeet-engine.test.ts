@@ -3,10 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createParakeetEngine,
   decodeParakeetSegment,
+  loadParakeetNativeApi,
+  resolveParakeetEngineDependencies,
   type ParakeetNativeApi,
   type ParakeetRecognizer,
 } from './parakeet-engine';
 import type { ParakeetVad } from './parakeet-segmenter';
+import { ensureParakeetModels } from './parakeet-models';
 
 // Builds a fake offline recognizer with a supplied result language.
 function makeRecognizer(lang: string): ParakeetRecognizer {
@@ -42,6 +45,27 @@ describe('decodeParakeetSegment', () => {
 });
 
 describe('createParakeetEngine', () => {
+  it('resolves default and injected loaders without starting model downloads', () => {
+    const defaults = resolveParakeetEngineDependencies({});
+    expect(defaults.loadModels).toBe(ensureParakeetModels);
+    expect(defaults.loadApi).toBe(loadParakeetNativeApi);
+
+    const loadModels = vi.fn<typeof ensureParakeetModels>();
+    const loadApi = vi.fn(() => ({}) as ParakeetNativeApi);
+    expect(resolveParakeetEngineDependencies({ loadModels, loadApi })).toEqual({
+      loadModels,
+      loadApi,
+    });
+  });
+
+  it('loads the installed native API without loading model files', () => {
+    const api = loadParakeetNativeApi();
+
+    expect(api.OfflineRecognizer).toEqual(expect.any(Function));
+    expect(api.Vad).toEqual(expect.any(Function));
+    expect(api.CircularBuffer).toEqual(expect.any(Function));
+  });
+
   it('shares one lazy native runtime between warmup, complete transcription, and live decoding', async () => {
     const recognizer = makeRecognizer('en');
     const vad: ParakeetVad = {
@@ -172,5 +196,42 @@ describe('createParakeetEngine', () => {
     ]);
 
     expect(maximumActiveDecodes).toBe(1);
+  });
+
+  it('continues decoding after a recognizer error', async () => {
+    const recognizer: ParakeetRecognizer = {
+      createStream: () => ({ acceptWaveform: vi.fn() }),
+      decodeAsync: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('decode failed'))
+        .mockResolvedValue({ text: 'recovered', lang: 'en' }),
+    };
+    const api: ParakeetNativeApi = {
+      OfflineRecognizer: class {
+        constructor() {
+          return recognizer;
+        }
+      } as unknown as ParakeetNativeApi['OfflineRecognizer'],
+      Vad: class {} as unknown as ParakeetNativeApi['Vad'],
+      CircularBuffer: class {} as unknown as ParakeetNativeApi['CircularBuffer'],
+    };
+    const engine = createParakeetEngine('/cache', {
+      loadModels: async () => ({
+        encoder: 'enc',
+        decoder: 'dec',
+        joiner: 'join',
+        tokens: 'tokens',
+        vad: 'vad',
+      }),
+      loadApi: () => api,
+    });
+
+    await expect(engine.transcribeSegment(new Float32Array([0.1]))).rejects.toThrow(
+      'decode failed',
+    );
+    await expect(engine.transcribeSegment(new Float32Array([0.2]))).resolves.toEqual({
+      text: 'recovered',
+      language: 'en',
+    });
   });
 });

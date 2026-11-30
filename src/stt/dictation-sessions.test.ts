@@ -63,6 +63,20 @@ describe('dictation session manager', () => {
     expect(result).toEqual({ ok: true, finals: ['9', '1'], text: '7 9 1' });
   });
 
+  it('finishes a session without attempting to transcribe an empty open segment', async () => {
+    const { engine } = createEngine();
+    const sessions = createDictationSessions({ engine, maxSessions: 1, now: () => 0 });
+    const created = await sessions.create('user');
+    if (!created.ok) throw new Error('expected creation');
+
+    await expect(sessions.finish(created.sessionId, 'user')).resolves.toEqual({
+      ok: true,
+      finals: [],
+      text: '',
+    });
+    expect(engine.transcribeSegment).not.toHaveBeenCalled();
+  });
+
   it('expires idle sessions, hides subject mismatches and enforces capacity and audio length', async () => {
     const { engine } = createEngine();
     let now = 0;

@@ -71,4 +71,20 @@ describe('createParakeetSegmenter', () => {
 
     expect(segmenter.flush()).toEqual({ finals: [], open: new Float32Array() });
   });
+
+  it('passes a partial audio window to VAD when flushing', () => {
+    const vad = makeVad([true]);
+    const segmenter = createParakeetSegmenter(vad, makeBuffer(), 4);
+    segmenter.push(new Float32Array([0.1, 0.2]));
+
+    expect(segmenter.flush().finals).toEqual([new Float32Array([2, 3])]);
+    expect(vad.acceptWaveform).toHaveBeenCalledWith(new Float32Array([0.1, 0.2, 0, 0]));
+  });
+
+  it('handles leading silence before a speech segment opens', () => {
+    const vad = makeVad([false]);
+    const segmenter = createParakeetSegmenter(vad, makeBuffer(), 2);
+
+    expect(segmenter.push(new Float32Array([0.1, 0.2])).finals).toEqual([new Float32Array([2, 3])]);
+  });
 });
