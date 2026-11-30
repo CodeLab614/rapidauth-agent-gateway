@@ -1,16 +1,20 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { registerTelemetry, type Telemetry } from 'ai';
 import { LangfuseAPIClient } from '@langfuse/core';
 import { LangfuseSpanProcessor, type LangfuseSpanProcessorParams } from '@langfuse/otel';
 import { propagateAttributes, startObservation, type LangfuseSpan } from '@langfuse/tracing';
 import { LangfuseVercelAiSdkIntegration } from '@langfuse/vercel-ai-sdk';
-import { context, trace, type Span } from '@opentelemetry/api';
+import { context, ROOT_CONTEXT, trace, type Span } from '@opentelemetry/api';
+import { resourceFromAttributes } from '@opentelemetry/resources';
 import { NodeSDK } from '@opentelemetry/sdk-node';
+import type { NodeSDKConfiguration } from '@opentelemetry/sdk-node';
+import type { IdGenerator } from '@opentelemetry/sdk-trace';
 
 import { GATEWAY_VERSION } from '../contract';
 import type { GatewayEnv } from '../env';
 import type { ChatTelemetry, ReasoningEffort } from '../chat/contract';
 import type { TelemetryEventsRequest, TelemetryScoreRequest } from './contract';
+export { registerTelemetryShutdown } from './telemetry-shutdown';
 
 // Minimal span interface needed to record a chat generation.
 export interface TelemetryObservation {
@@ -67,21 +71,13 @@ export interface TelemetryService {
   shutdown(): Promise<void>;
 }
 
-// Process surface required to close the server on termination signals.
-export interface TelemetryShutdownProcess {
-  once(signal: 'SIGTERM' | 'SIGINT', listener: () => void): unknown;
-  exit(code: number): void;
-}
-
-// HTTP server surface required by the shutdown signal handler.
-export interface TelemetryShutdownServer {
-  close(callback: (error?: Error) => void): void;
-}
-
 // Injectable infrastructure used by tests instead of contacting Langfuse.
 export interface TelemetryDependencies {
   createProcessor(options: LangfuseSpanProcessorParams): LangfuseSpanProcessor;
-  createSdk(processor: LangfuseSpanProcessor): Pick<NodeSDK, 'start' | 'shutdown'>;
+  createSdk(
+    processor: LangfuseSpanProcessor,
+    options: TelemetrySdkOptions,
+  ): Pick<NodeSDK, 'start' | 'shutdown'>;
   createIntegration(): Telemetry;
   createApiClient(options: LangfuseAPIClient.Options): LangfuseAPIClient;
   registerTelemetry(integration: Telemetry): void;
@@ -92,10 +88,58 @@ export interface TelemetryDependencies {
   createSpanId(): string;
 }
 
+// Minimal NodeSDK options kept explicit so resource privacy stays reviewable.
+export interface TelemetrySdkOptions {
+  autoDetectResources: false;
+  resource: NodeSDKConfiguration['resource'];
+  resourceDetectors: [];
+  idGenerator: TelemetryIdGenerator;
+}
+
+// ID generator that allows the single turn root to use a stable span ID.
+export interface TelemetryIdGenerator extends IdGenerator {
+  setNextTraceId(traceId: string): void;
+  setNextSpanId(spanId: string): void;
+}
+
+// The observation payload accepted by the Langfuse 4.90 single-score endpoint.
+interface SingleScorePayload {
+  traceId: string;
+  sessionId: string;
+  name: string;
+  value: number;
+  dataType: 'NUMERIC';
+  comment?: string;
+}
+
+// Creates IDs while reserving a requested span ID for the next synchronous observation.
+function createTelemetryIdGenerator(): TelemetryIdGenerator {
+  let nextTraceId: string | undefined;
+  let nextSpanId: string | undefined;
+  return {
+    generateTraceId: () => {
+      const traceId = nextTraceId ?? randomBytes(16).toString('hex');
+      nextTraceId = undefined;
+      return traceId;
+    },
+    generateSpanId: () => {
+      const spanId = nextSpanId ?? randomBytes(8).toString('hex');
+      nextSpanId = undefined;
+      return spanId;
+    },
+    setNextTraceId(traceId) {
+      nextTraceId = traceId;
+    },
+    setNextSpanId(spanId) {
+      nextSpanId = spanId;
+    },
+  };
+}
+
 // Production implementations for telemetry startup, observation contexts and IDs.
 const DEFAULT_DEPENDENCIES: TelemetryDependencies = {
   createProcessor: (options) => new LangfuseSpanProcessor(options),
-  createSdk: (processor) => new NodeSDK({ spanProcessors: [processor] }),
+  createSdk: (processor, options) => new NodeSDK({ ...options, spanProcessors: [processor] }),
   createIntegration: () => new LangfuseVercelAiSdkIntegration(),
   createApiClient: (options) => new LangfuseAPIClient(options),
   registerTelemetry,
@@ -134,6 +178,33 @@ function buildTurnAttributes(params: BeginChatTelemetryParams) {
     tags: [`provider:${params.provider}`, `model:${params.model}`],
     metadata,
   };
+}
+
+// Derives the shared agent-turn span ID from the contract trace ID.
+function deterministicTurnSpanId(turnId: string): string {
+  return createHash('sha256').update(`agent-turn:${turnId}`).digest('hex').slice(0, 16);
+}
+
+// Produces attributes propagated to observations created in one turn.
+function buildPropagationAttributes(params: BeginChatTelemetryParams, environment?: string) {
+  const attributes = buildTurnAttributes(params);
+  return { ...attributes, ...(environment ? { environment } : {}) };
+}
+
+// Returns a safe error category without exposing response text or request data.
+function safeErrorCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null) {
+    const candidate = error as { status?: unknown; statusCode?: unknown; name?: unknown };
+    const status = candidate.statusCode ?? candidate.status;
+    if (typeof status === 'number' && Number.isInteger(status)) return `HTTP ${status}`;
+    if (
+      typeof candidate.name === 'string' &&
+      /^(?:Error|[A-Za-z][A-Za-z0-9]*Error)$/.test(candidate.name)
+    ) {
+      return candidate.name;
+    }
+  }
+  return 'UnknownError';
 }
 
 // Options used by the injected Langfuse and OpenTelemetry runtime.
@@ -180,7 +251,16 @@ export function createTelemetryService(
   }
 
   const processor = dependencies.createProcessor(buildProcessorOptions(env));
-  const sdk = dependencies.createSdk(processor);
+  const idGenerator = createTelemetryIdGenerator();
+  const sdk = dependencies.createSdk(processor, {
+    autoDetectResources: false,
+    resource: resourceFromAttributes({
+      'service.name': 'rapidauth-agent-gateway',
+      'service.version': GATEWAY_VERSION,
+    }),
+    resourceDetectors: [],
+    idGenerator,
+  });
   const apiClient = dependencies.createApiClient({
     environment: () => 'node',
     baseUrl: () => env.langfuseBaseUrl!,
@@ -189,6 +269,18 @@ export function createTelemetryService(
   });
   sdk.start();
   dependencies.registerTelemetry(dependencies.createIntegration());
+
+  const turnRoots = new Map<string, LangfuseSpan>();
+  const turnAttributes = new Map<string, ReturnType<typeof buildPropagationAttributes>>();
+  const warnedAt = new Map<string, number>();
+  const warnFailure = (operation: string, error: unknown) => {
+    const code = safeErrorCode(error);
+    const key = `${operation}:${code}`;
+    const now = Date.now();
+    if (now - (warnedAt.get(key) ?? 0) < 60_000) return;
+    warnedAt.set(key, now);
+    dependencies.warn(`Langfuse ${operation} failed (${code})`);
+  };
 
   return {
     enabled: true,
@@ -202,183 +294,199 @@ export function createTelemetryService(
             gatewayVersion: GATEWAY_VERSION,
           };
           if (event.type === 'turn') {
-            const root = dependencies.propagateAttributes(
-              {
-                traceName: 'agent-turn',
-                sessionId: params.sessionId,
-                userId: params.userId,
-                metadata: { ...commonMetadata, ...event },
-              },
-              () =>
-                dependencies.startObservation(
-                  'agent-turn',
-                  { metadata: { ...commonMetadata, ...event } },
-                  {
-                    parentSpanContext: {
-                      traceId: params.turnId,
-                      spanId: dependencies.createSpanId(),
-                      traceFlags: 1,
-                    },
-                  },
-                ),
-            );
-            root.end();
+            const root = turnRoots.get(params.turnId);
+            if (root) {
+              root.update({ metadata: { ...commonMetadata, ...event } });
+              root.end();
+              turnRoots.delete(params.turnId);
+              turnAttributes.delete(params.turnId);
+            }
             continue;
           }
 
           const startedAt = event.type === 'tool' ? event.startedAt : event.decidedAt;
           const name = `${event.type}:${event.actionName}`;
-          const observation = dependencies.startObservation(
-            name,
-            {
-              metadata: {
-                ...commonMetadata,
-                toolCallId: event.toolCallId,
-                outcome: event.outcome,
-                ...(event.type === 'tool' ? { durationMs: event.durationMs } : {}),
+          const propagated = turnAttributes.get(params.turnId) ?? {
+            traceName: 'agent-turn',
+            sessionId: params.sessionId,
+            userId: params.userId,
+            tags: [`gatewayVersion:${GATEWAY_VERSION}`],
+            metadata: commonMetadata,
+            ...(env.langfuseEnvironment ? { environment: env.langfuseEnvironment } : {}),
+          };
+          const observation = dependencies.propagateAttributes(propagated, () =>
+            dependencies.startObservation(
+              name,
+              {
+                metadata: {
+                  ...propagated.metadata,
+                  ...commonMetadata,
+                  toolCallId: event.toolCallId,
+                  outcome: event.outcome,
+                  ...(event.type === 'tool' ? { durationMs: event.durationMs } : {}),
+                },
               },
-            },
-            {
-              startTime: new Date(startedAt),
-              parentSpanContext: {
-                traceId: params.turnId,
-                spanId: dependencies.createSpanId(),
-                traceFlags: 1,
+              {
+                startTime: new Date(startedAt),
+                parentSpanContext: {
+                  traceId: params.turnId,
+                  spanId: deterministicTurnSpanId(params.turnId),
+                  traceFlags: 1,
+                },
               },
-            },
+            ),
           );
           observation.end();
-        } catch {
+        } catch (error) {
           // Telemetry failures never affect the plugin's turn completion.
+          warnFailure('events', error);
         }
       }
     },
     recordScore(params) {
       try {
-        void apiClient.scores
-          .create(
-            [
-              {
-                traceId: params.turnId,
-                sessionId: params.sessionId,
-                name: params.name,
-                value: params.value,
-                dataType: 'NUMERIC',
-                ...(params.comment !== undefined ? { comment: params.comment } : {}),
-              },
-            ],
-            { maxRetries: 0, timeoutInSeconds: 3 },
-          )
-          .catch(() => undefined);
-      } catch {
+        const createSingleScore = apiClient.scores.create as unknown as (
+          request: SingleScorePayload,
+          options: { maxRetries: number; timeoutInSeconds: number },
+        ) => Promise<unknown>;
+        void createSingleScore(
+          {
+            traceId: params.turnId,
+            sessionId: params.sessionId,
+            name: params.name,
+            value: params.value,
+            dataType: 'NUMERIC',
+            ...(params.comment !== undefined ? { comment: params.comment } : {}),
+          },
+          { maxRetries: 0, timeoutInSeconds: 3 },
+        ).catch((error: unknown) => warnFailure('scores', error));
+      } catch (error) {
         // A rejected score request never affects the HTTP acknowledgement.
+        warnFailure('scores', error);
       }
     },
     beginDictation(sessionId, userId) {
-      const traceId = randomBytes(16).toString('hex');
-      const metadata = { sessionId, userId, gatewayVersion: GATEWAY_VERSION };
-      const span = dependencies.propagateAttributes(
-        { traceName: 'dictation-session', sessionId, userId, metadata },
-        () =>
-          dependencies.startObservation(
-            'dictation-session',
-            { metadata },
-            {
-              parentSpanContext: {
-                traceId,
-                spanId: dependencies.createSpanId(),
-                traceFlags: 1,
+      try {
+        const traceId = randomBytes(16).toString('hex');
+        const metadata = { sessionId, userId, gatewayVersion: GATEWAY_VERSION };
+        const span = dependencies.propagateAttributes(
+          {
+            traceName: 'dictation-session',
+            sessionId,
+            userId,
+            tags: [`gatewayVersion:${GATEWAY_VERSION}`],
+            metadata,
+            ...(env.langfuseEnvironment ? { environment: env.langfuseEnvironment } : {}),
+          },
+          () =>
+            dependencies.startObservation(
+              'dictation-session',
+              { metadata },
+              {
+                parentSpanContext: {
+                  traceId,
+                  spanId: dependencies.createSpanId(),
+                  traceFlags: 1,
+                },
               },
-            },
-          ),
-      );
-      return {
-        finish(result) {
-          span.update({
-            metadata: {
-              ...metadata,
-              audioDurationSeconds: result.audioDurationSeconds,
-              chunkCount: result.chunkCount,
-              partialLatencyAverageMs: result.partialLatencyAverageMs,
-              partialLatencyMaxMs: result.partialLatencyMaxMs,
-              phraseCount: result.phraseCount,
-              result: result.result,
-            },
-            ...(env.telemetryRecordContent && result.text !== undefined
-              ? { output: result.text }
-              : {}),
-          });
-          span.end();
-        },
-      };
+            ),
+        );
+        return {
+          finish(result) {
+            try {
+              span.update({
+                metadata: {
+                  ...metadata,
+                  audioDurationSeconds: result.audioDurationSeconds,
+                  chunkCount: result.chunkCount,
+                  partialLatencyAverageMs: result.partialLatencyAverageMs,
+                  partialLatencyMaxMs: result.partialLatencyMaxMs,
+                  phraseCount: result.phraseCount,
+                  result: result.result,
+                },
+                ...(env.telemetryRecordContent && result.text !== undefined
+                  ? { output: result.text }
+                  : {}),
+              });
+              span.end();
+            } catch (error) {
+              warnFailure('dictation', error);
+            }
+          },
+        };
+      } catch (error) {
+        warnFailure('dictation', error);
+        return undefined;
+      }
     },
     beginChat(params) {
-      const traceAttributes = buildTurnAttributes(params);
-      const root = dependencies.propagateAttributes(traceAttributes, () =>
-        dependencies.startObservation(
-          'agent-turn',
-          {},
-          {
-            parentSpanContext: {
-              traceId: params.telemetry.turnId,
-              spanId: dependencies.createSpanId(),
-              traceFlags: 1,
-            },
-          },
-        ),
-      ) as LangfuseSpan;
-      const generationName = `chat-round-${params.telemetry.round}`;
-      const generation = dependencies.runWithSpan(root, () =>
-        dependencies.startObservation(
-          generationName,
-          {
-            model: params.model,
-            metadata: traceAttributes.metadata,
-            ...(env.telemetryRecordContent ? { input: params.input } : {}),
-          },
-          { asType: 'generation' },
-        ),
-      );
+      const traceId = params.telemetry.turnId;
+      try {
+        const rootSpanId = deterministicTurnSpanId(traceId);
+        const traceAttributes = buildPropagationAttributes(params, env.langfuseEnvironment);
+        turnAttributes.set(traceId, traceAttributes);
+        let root = turnRoots.get(traceId);
+        if (!root && params.telemetry.round === 0) {
+          idGenerator.setNextTraceId(traceId);
+          idGenerator.setNextSpanId(rootSpanId);
+          root = context.with(ROOT_CONTEXT, () =>
+            dependencies.propagateAttributes(traceAttributes, () =>
+              dependencies.startObservation('agent-turn', { metadata: traceAttributes.metadata }),
+            ),
+          ) as LangfuseSpan;
+          turnRoots.set(traceId, root);
+        }
+        const generationName = `chat-round-${params.telemetry.round}`;
+        const generation = dependencies.propagateAttributes(traceAttributes, () => {
+          const createGeneration = () =>
+            dependencies.startObservation(
+              generationName,
+              {
+                model: params.model,
+                metadata: traceAttributes.metadata,
+                ...(env.telemetryRecordContent ? { input: params.input } : {}),
+              },
+              {
+                asType: 'generation',
+                parentSpanContext: {
+                  traceId,
+                  spanId: rootSpanId,
+                  traceFlags: 1,
+                },
+              },
+            );
+          return root ? dependencies.runWithSpan(root, createGeneration) : createGeneration();
+        });
 
-      return {
-        run: <T>(operation: () => T): T => dependencies.runWithSpan(generation, operation),
-        finish(result) {
-          generation.update({
-            ...(env.telemetryRecordContent && result.output !== undefined
-              ? { output: result.output }
-              : {}),
-            ...(result.usageDetails ? { usageDetails: result.usageDetails } : {}),
-          });
-          generation.end();
-          root.end();
-        },
-      };
+        return {
+          run: <T>(operation: () => T): T =>
+            dependencies.propagateAttributes(traceAttributes, () =>
+              dependencies.runWithSpan(generation, operation),
+            ),
+          finish(result) {
+            try {
+              generation.update({
+                ...(env.telemetryRecordContent && result.output !== undefined
+                  ? { output: result.output }
+                  : {}),
+                ...(result.usageDetails ? { usageDetails: result.usageDetails } : {}),
+              });
+              generation.end();
+            } catch (error) {
+              warnFailure('chat', error);
+            }
+          },
+        };
+      } catch (error) {
+        turnRoots.delete(traceId);
+        turnAttributes.delete(traceId);
+        warnFailure('chat', error);
+        return undefined;
+      }
     },
     async shutdown() {
       await processor.forceFlush();
       await sdk.shutdown();
     },
   };
-}
-
-/**
- * Registers SIGTERM and SIGINT handlers that stop accepting HTTP requests,
- * flush Langfuse spans, shut down OpenTelemetry, and then exit cleanly.
- */
-export function registerTelemetryShutdown(
-  telemetry: TelemetryService,
-  server: TelemetryShutdownServer,
-  processSurface: TelemetryShutdownProcess = process,
-): void {
-  const shutdown = () => {
-    server.close(() => {
-      void telemetry
-        .shutdown()
-        .catch(() => undefined)
-        .finally(() => processSurface.exit(0));
-    });
-  };
-
-  processSurface.once('SIGTERM', shutdown);
-  processSurface.once('SIGINT', shutdown);
 }
