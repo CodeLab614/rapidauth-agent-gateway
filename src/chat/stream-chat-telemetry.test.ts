@@ -12,19 +12,6 @@ const telemetry = {
   round: 3,
 };
 
-function makeUsage(inputTokens: number | undefined, outputTokens: number | undefined) {
-  return {
-    inputTokens,
-    outputTokens,
-    inputTokenDetails: { noCacheTokens: inputTokens, cacheReadTokens: 4, cacheWriteTokens: 0 },
-    outputTokenDetails: { textTokens: outputTokens, reasoningTokens: 1 },
-    totalTokens:
-      inputTokens !== undefined && outputTokens !== undefined
-        ? inputTokens + outputTokens
-        : undefined,
-  };
-}
-
 function makeService(recordContent: boolean) {
   const observation: ChatTelemetryObservation = {
     run: (operation) => operation(),
@@ -61,7 +48,7 @@ describe('createChatStreamTelemetry', () => {
     ).toBe(undefined);
   });
 
-  it('disables AI SDK content and records usage without stream content by default', () => {
+  it('disables AI SDK content and records only timings without stream content by default', () => {
     const { service, observation } = makeService(false);
     const tracker = createChatStreamTelemetry(
       { telemetry, provider: 'openai', model: 'gpt-4.1', input: { messages: ['private'] } },
@@ -69,7 +56,7 @@ describe('createChatStreamTelemetry', () => {
     );
     tracker?.recordTextDelta('private response');
     tracker?.recordToolCall({ toolCallId: 'call-1', toolName: 'lookup', input: { private: true } });
-    tracker?.finish(makeUsage(8, 3));
+    tracker?.finish({ firstTokenMs: 7, totalMs: 12 });
 
     expect(tracker?.sdkTelemetry).toEqual({
       isEnabled: true,
@@ -77,35 +64,11 @@ describe('createChatStreamTelemetry', () => {
       recordInputs: false,
       recordOutputs: false,
     });
-    expect(observation.finish).toHaveBeenCalledWith({
-      usageDetails: { input: 8, output: 3, input_cached: 4, reasoning: 1 },
-    });
-    tracker?.finish({
-      ...makeUsage(8, 3),
-      inputTokenDetails: {
-        noCacheTokens: 8,
-        cacheReadTokens: undefined,
-        cacheWriteTokens: undefined,
-      },
-      outputTokenDetails: { textTokens: 3, reasoningTokens: undefined },
-    });
+    expect(observation.finish).toHaveBeenCalledWith({ firstTokenMs: 7, totalMs: 12 });
+    tracker?.finish({ firstTokenMs: 8, totalMs: 15 });
     tracker?.finish();
-    expect(observation.finish).toHaveBeenNthCalledWith(2, {
-      usageDetails: { input: 8, output: 3 },
-    });
+    expect(observation.finish).toHaveBeenNthCalledWith(2, { firstTokenMs: 8, totalMs: 15 });
     expect(observation.finish).toHaveBeenNthCalledWith(3, {});
-    tracker?.finish({
-      ...makeUsage(undefined, undefined),
-      inputTokenDetails: {
-        noCacheTokens: undefined,
-        cacheReadTokens: undefined,
-        cacheWriteTokens: undefined,
-      },
-      outputTokenDetails: { textTokens: undefined, reasoningTokens: undefined },
-    });
-    expect(observation.finish).toHaveBeenNthCalledWith(4, {
-      usageDetails: { input: 0, output: 0 },
-    });
   });
 
   it('records prompts, streamed text, tool inputs and provider usage when enabled', () => {
@@ -121,7 +84,7 @@ describe('createChatStreamTelemetry', () => {
     );
     tracker?.recordTextDelta('answer');
     tracker?.recordToolCall({ toolCallId: 'call-1', toolName: 'lookup', input: { limit: 2 } });
-    tracker?.finish(makeUsage(5, 2));
+    tracker?.finish({ firstTokenMs: 3, totalMs: 9 });
 
     expect(service.beginChat).toHaveBeenCalledWith({
       telemetry,
@@ -135,7 +98,8 @@ describe('createChatStreamTelemetry', () => {
         text: 'answer',
         toolCalls: [{ toolCallId: 'call-1', toolName: 'lookup', input: { limit: 2 } }],
       },
-      usageDetails: { input: 5, output: 2, input_cached: 4, reasoning: 1 },
+      firstTokenMs: 3,
+      totalMs: 9,
     });
   });
 });

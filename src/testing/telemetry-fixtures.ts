@@ -1,7 +1,11 @@
 import { vi } from 'vitest';
 
 import type { TelemetryEventsRequest } from '../telemetry/contract';
-import type { TelemetryDependencies } from '../telemetry/telemetry';
+import type {
+  ChatTelemetryObservation,
+  TelemetryDependencies,
+  TelemetryService,
+} from '../telemetry/telemetry';
 
 // Builds a content-free tool event with explicit behavior fields for test cases.
 export function makeToolEvent(
@@ -51,9 +55,7 @@ export function makeTelemetryDependencies() {
       };
     }) as unknown as TelemetryDependencies['createSdk'],
     createIntegration: vi.fn(() => ({})) as TelemetryDependencies['createIntegration'],
-    createApiClient: vi.fn(() => {
-      return { scores: { create: vi.fn(async () => undefined) } };
-    }) as unknown as TelemetryDependencies['createApiClient'],
+    fetchScore: vi.fn(async () => new Response(null, { status: 200 })),
     registerTelemetry: vi.fn(),
     startObservation: vi.fn((name, attributes, options) => {
       calls.push({ name, attributes, options });
@@ -70,4 +72,22 @@ export function makeTelemetryDependencies() {
   };
 
   return { dependencies, calls, order, rootSpan, generation, getSdkOptions: () => sdkOptions };
+}
+
+// Builds a minimal enabled telemetry service for streamed chat tests.
+export function makeChatTelemetryService() {
+  const observation: ChatTelemetryObservation = {
+    run: (operation) => operation(),
+    finish: vi.fn(),
+  };
+  const service: TelemetryService = {
+    enabled: true,
+    recordContent: false,
+    beginChat: vi.fn(() => observation),
+    recordEvents: vi.fn(),
+    recordScore: vi.fn(),
+    beginDictation: () => undefined,
+    shutdown: async () => undefined,
+  };
+  return { observation, service };
 }

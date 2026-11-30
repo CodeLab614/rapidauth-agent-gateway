@@ -1,10 +1,4 @@
-import {
-  APICallError,
-  streamText,
-  type LanguageModelUsage,
-  type TextStreamPart,
-  type ToolSet,
-} from 'ai';
+import { APICallError, streamText, type TextStreamPart, type ToolSet } from 'ai';
 
 import type { AgentProvider } from '../contract';
 import type { ChatTelemetry } from './contract';
@@ -184,10 +178,10 @@ export async function* streamChatEvents(
   );
   const observation = chatTelemetry?.observation;
   let observationFinished = false;
-  const finishObservation = (usage?: LanguageModelUsage) => {
+  const finishObservation = (timings?: { firstTokenMs: number; totalMs: number }) => {
     if (observation !== undefined && !observationFinished) {
       observationFinished = true;
-      chatTelemetry?.finish(usage);
+      chatTelemetry?.finish(timings);
     }
   };
 
@@ -257,7 +251,7 @@ export async function* streamChatEvents(
         const cachedInputTokens = totalUsage?.inputTokenDetails.cacheReadTokens;
         const reasoningTokens = totalUsage?.outputTokenDetails.reasoningTokens;
         firstTokenMs ??= totalMs;
-        finishObservation(totalUsage);
+        finishObservation({ firstTokenMs, totalMs });
         yield {
           event: 'finish',
           data: {
@@ -275,7 +269,8 @@ export async function* streamChatEvents(
       }
 
       if (part.type === 'error') {
-        finishObservation();
+        const totalMs = Math.max(0, now() - startedAt);
+        finishObservation({ firstTokenMs: firstTokenMs ?? totalMs, totalMs });
         yield {
           event: 'error',
           data: classifyStreamError(part.error),
@@ -284,12 +279,14 @@ export async function* streamChatEvents(
       }
     }
   } catch (error) {
-    finishObservation();
+    const totalMs = Math.max(0, now() - startedAt);
+    finishObservation({ firstTokenMs: firstTokenMs ?? totalMs, totalMs });
     yield {
       event: 'error',
       data: classifyStreamError(error),
     };
   } finally {
-    finishObservation();
+    const totalMs = Math.max(0, now() - startedAt);
+    finishObservation({ firstTokenMs: firstTokenMs ?? totalMs, totalMs });
   }
 }

@@ -132,7 +132,7 @@ Open `http://127.0.0.1:3000`, create a project, and copy its public and secret A
 
 ### What the gateway records
 
-- A trace named `agent-turn` per user turn, using the plugin's `turnId` as the Langfuse trace ID. Each model request is a `chat-round-<round>` generation with provider, model, reasoning effort, plugin and gateway versions, locale, round, token usage, and timing data.
+- A trace named `agent-turn` per user turn, using the plugin's `turnId` as the Langfuse trace ID. Each model request is a `chat-round-<round>` span with provider, model, reasoning effort, plugin and gateway versions, locale, round, and timing data. Token usage and cost stay on the AI SDK generation.
 - Tool and confirmation observations named `tool:<actionName>` and `confirmation:<actionName>`, with their timestamps or duration, outcome, and correlation metadata. A final `turn` event adds total duration, round count, tool call count, abort state, and optional error code to the trace.
 - Numeric `user-feedback` scores (`1` or `-1`) attached to the turn trace, with an optional comment.
 - One `dictation-session` trace per live dictation session, with a SHA-256 hash of the subject as `userId`, audio duration, chunk count, average and maximum provisional-text latency, phrase count, and whether the session finished, was cancelled, or expired.
@@ -299,7 +299,7 @@ Request body:
 }
 ```
 
-`telemetry` is optional. Without it, the request creates no Langfuse turn trace. With it, each chat request creates a `chat-round-<round>` generation under the trace whose ID is `turnId`.
+`telemetry` is optional. Without it, the request creates no Langfuse turn trace. With it, each chat request creates a `chat-round-<round>` span under the trace whose ID is `turnId`. Token usage and cost are recorded on the AI SDK generation.
 
 Request validation limits:
 

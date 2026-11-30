@@ -1,4 +1,4 @@
-import type { LanguageModelUsage, TelemetryOptions } from 'ai';
+import type { TelemetryOptions } from 'ai';
 
 import type { AgentProvider } from '../contract';
 import type { ChatTelemetry, ReasoningEffort } from './contract';
@@ -26,7 +26,7 @@ export interface ChatStreamTelemetry {
   sdkTelemetry: TelemetryOptions;
   recordTextDelta(delta: string): void;
   recordToolCall(toolCall: RecordedToolCall): void;
-  finish(usage?: LanguageModelUsage): void;
+  finish(timings?: { firstTokenMs: number; totalMs: number }): void;
 }
 
 /**
@@ -66,23 +66,10 @@ export function createChatStreamTelemetry(
     recordToolCall(toolCall) {
       if (recordContent) outputToolCalls.push(toolCall);
     },
-    finish(usage) {
+    finish(timings) {
       observation.finish({
         ...(recordContent ? { output: { text: outputText, toolCalls: outputToolCalls } } : {}),
-        ...(usage
-          ? {
-              usageDetails: {
-                input: usage.inputTokens ?? 0,
-                output: usage.outputTokens ?? 0,
-                ...(usage.inputTokenDetails.cacheReadTokens !== undefined
-                  ? { input_cached: usage.inputTokenDetails.cacheReadTokens }
-                  : {}),
-                ...(usage.outputTokenDetails.reasoningTokens !== undefined
-                  ? { reasoning: usage.outputTokenDetails.reasoningTokens }
-                  : {}),
-              },
-            }
-          : {}),
+        ...(timings ?? {}),
       });
     },
   };

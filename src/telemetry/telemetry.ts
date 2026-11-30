@@ -1,6 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { registerTelemetry, type Telemetry } from 'ai';
-import { LangfuseAPIClient } from '@langfuse/core';
 import { LangfuseSpanProcessor, type LangfuseSpanProcessorParams } from '@langfuse/otel';
 import { propagateAttributes, startObservation, type LangfuseSpan } from '@langfuse/tracing';
 import { LangfuseVercelAiSdkIntegration } from '@langfuse/vercel-ai-sdk';
@@ -14,16 +13,17 @@ import { GATEWAY_VERSION } from '../contract';
 import type { GatewayEnv } from '../env';
 import type { ChatTelemetry, ReasoningEffort } from '../chat/contract';
 import type { TelemetryEventsRequest, TelemetryScoreRequest } from './contract';
+import { createScoreSender } from './telemetry-scores';
 export { registerTelemetryShutdown } from './telemetry-shutdown';
 
-// Minimal span interface needed to record a chat generation.
+// Minimal span interface used to attach the AI SDK generation to chat context.
 export interface TelemetryObservation {
   update(attributes: Record<string, unknown>): void;
   end(): void;
   otelSpan: Span;
 }
 
-// Context required to create a Langfuse generation for one chat round.
+// Context required to create a Langfuse span for one chat round.
 export interface BeginChatTelemetryParams {
   telemetry: ChatTelemetry;
   provider: string;
@@ -32,13 +32,14 @@ export interface BeginChatTelemetryParams {
   input?: unknown;
 }
 
-// Optional result data attached when a chat generation finishes.
+// Optional content and timings attached when a chat span finishes.
 export interface FinishChatTelemetryParams {
   output?: unknown;
-  usageDetails?: Record<string, number>;
+  firstTokenMs?: number;
+  totalMs?: number;
 }
 
-// Active generation wrapper used by the streaming chat implementation.
+// Active span wrapper used by the streaming chat implementation.
 export interface ChatTelemetryObservation {
   run<T>(operation: () => T): T;
   finish(result: FinishChatTelemetryParams): void;
@@ -79,7 +80,7 @@ export interface TelemetryDependencies {
     options: TelemetrySdkOptions,
   ): Pick<NodeSDK, 'start' | 'shutdown'>;
   createIntegration(): Telemetry;
-  createApiClient(options: LangfuseAPIClient.Options): LangfuseAPIClient;
+  fetchScore: typeof fetch;
   registerTelemetry(integration: Telemetry): void;
   startObservation: typeof startObservation;
   propagateAttributes: typeof propagateAttributes;
@@ -100,16 +101,6 @@ export interface TelemetrySdkOptions {
 export interface TelemetryIdGenerator extends IdGenerator {
   setNextTraceId(traceId: string): void;
   setNextSpanId(spanId: string): void;
-}
-
-// The observation payload accepted by the Langfuse 4.90 single-score endpoint.
-interface SingleScorePayload {
-  traceId: string;
-  sessionId: string;
-  name: string;
-  value: number;
-  dataType: 'NUMERIC';
-  comment?: string;
 }
 
 // Creates IDs while reserving a requested span ID for the next synchronous observation.
@@ -141,7 +132,7 @@ const DEFAULT_DEPENDENCIES: TelemetryDependencies = {
   createProcessor: (options) => new LangfuseSpanProcessor(options),
   createSdk: (processor, options) => new NodeSDK({ ...options, spanProcessors: [processor] }),
   createIntegration: () => new LangfuseVercelAiSdkIntegration(),
-  createApiClient: (options) => new LangfuseAPIClient(options),
+  fetchScore: (...args) => fetch(...args),
   registerTelemetry,
   startObservation,
   propagateAttributes,
@@ -261,12 +252,6 @@ export function createTelemetryService(
     resourceDetectors: [],
     idGenerator,
   });
-  const apiClient = dependencies.createApiClient({
-    environment: () => 'node',
-    baseUrl: () => env.langfuseBaseUrl!,
-    username: () => env.langfusePublicKey!,
-    password: () => env.langfuseSecretKey!,
-  });
   sdk.start();
   dependencies.registerTelemetry(dependencies.createIntegration());
 
@@ -281,6 +266,13 @@ export function createTelemetryService(
     warnedAt.set(key, now);
     dependencies.warn(`Langfuse ${operation} failed (${code})`);
   };
+  const scoreSender = createScoreSender({
+    baseUrl: env.langfuseBaseUrl!,
+    publicKey: env.langfusePublicKey!,
+    secretKey: env.langfuseSecretKey!,
+    fetchScore: dependencies.fetchScore,
+    warn: dependencies.warn,
+  });
 
   return {
     enabled: true,
@@ -344,26 +336,7 @@ export function createTelemetryService(
       }
     },
     recordScore(params) {
-      try {
-        const createSingleScore = apiClient.scores.create as unknown as (
-          request: SingleScorePayload,
-          options: { maxRetries: number; timeoutInSeconds: number },
-        ) => Promise<unknown>;
-        void createSingleScore(
-          {
-            traceId: params.turnId,
-            sessionId: params.sessionId,
-            name: params.name,
-            value: params.value,
-            dataType: 'NUMERIC',
-            ...(params.comment !== undefined ? { comment: params.comment } : {}),
-          },
-          { maxRetries: 0, timeoutInSeconds: 3 },
-        ).catch((error: unknown) => warnFailure('scores', error));
-      } catch (error) {
-        // A rejected score request never affects the HTTP acknowledgement.
-        warnFailure('scores', error);
-      }
+      scoreSender.send(params);
     },
     beginDictation(sessionId, userId) {
       try {
@@ -436,18 +409,17 @@ export function createTelemetryService(
           ) as LangfuseSpan;
           turnRoots.set(traceId, root);
         }
-        const generationName = `chat-round-${params.telemetry.round}`;
-        const generation = dependencies.propagateAttributes(traceAttributes, () => {
-          const createGeneration = () =>
+        const observationName = `chat-round-${params.telemetry.round}`;
+        const observation = dependencies.propagateAttributes(traceAttributes, () => {
+          const createObservation = () =>
             dependencies.startObservation(
-              generationName,
+              observationName,
               {
-                model: params.model,
                 metadata: traceAttributes.metadata,
                 ...(env.telemetryRecordContent ? { input: params.input } : {}),
               },
               {
-                asType: 'generation',
+                asType: 'span',
                 parentSpanContext: {
                   traceId,
                   spanId: rootSpanId,
@@ -455,23 +427,29 @@ export function createTelemetryService(
                 },
               },
             );
-          return root ? dependencies.runWithSpan(root, createGeneration) : createGeneration();
+          return root ? dependencies.runWithSpan(root, createObservation) : createObservation();
         });
 
         return {
           run: <T>(operation: () => T): T =>
             dependencies.propagateAttributes(traceAttributes, () =>
-              dependencies.runWithSpan(generation, operation),
+              dependencies.runWithSpan(observation, operation),
             ),
           finish(result) {
             try {
-              generation.update({
+              observation.update({
                 ...(env.telemetryRecordContent && result.output !== undefined
                   ? { output: result.output }
                   : {}),
-                ...(result.usageDetails ? { usageDetails: result.usageDetails } : {}),
+                metadata: {
+                  ...traceAttributes.metadata,
+                  ...(result.firstTokenMs !== undefined
+                    ? { firstTokenMs: result.firstTokenMs }
+                    : {}),
+                  ...(result.totalMs !== undefined ? { totalMs: result.totalMs } : {}),
+                },
               });
-              generation.end();
+              observation.end();
             } catch (error) {
               warnFailure('chat', error);
             }

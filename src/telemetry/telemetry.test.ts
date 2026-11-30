@@ -69,25 +69,6 @@ describe('createTelemetryService', () => {
       environment: 'production',
     });
     expect(dependencies.registerTelemetry).toHaveBeenCalledOnce();
-    expect(dependencies.createApiClient).toHaveBeenCalledWith({
-      environment: expect.any(Function),
-      baseUrl: expect.any(Function),
-      username: expect.any(Function),
-      password: expect.any(Function),
-    });
-    const apiOptions = vi.mocked(dependencies.createApiClient).mock.calls[0]?.[0];
-    expect(typeof apiOptions?.environment === 'function' ? apiOptions.environment() : '').toBe(
-      'node',
-    );
-    expect(typeof apiOptions?.baseUrl === 'function' ? apiOptions.baseUrl() : '').toBe(
-      'https://langfuse.example.test',
-    );
-    expect(typeof apiOptions?.username === 'function' ? apiOptions.username() : '').toBe(
-      'public-key',
-    );
-    expect(typeof apiOptions?.password === 'function' ? apiOptions.password() : '').toBe(
-      'secret-key',
-    );
     expect(getSdkOptions()?.autoDetectResources).toBe(false);
     expect(getSdkOptions()?.resourceDetectors).toEqual([]);
     expect(getSdkOptions()?.resource.attributes).toEqual({
@@ -105,20 +86,37 @@ describe('createTelemetryService', () => {
     expect(observation).toBeDefined();
     expect(calls.map((call) => call.name)).toEqual(['agent-turn', 'chat-round-0']);
     expect(calls[1]?.attributes).toMatchObject({
-      model: 'gpt-4.1',
       input: { messages: [{ role: 'user', content: 'question' }] },
       metadata: { provider: 'openai', round: 0 },
     });
+    expect(calls[1]?.attributes).not.toHaveProperty('model');
+    expect(calls[1]?.options).toMatchObject({ asType: 'span' });
 
     observation?.run(() => order.push('inside-generation'));
-    observation?.finish({ output: 'answer', usageDetails: { input: 3, output: 2 } });
+    observation?.finish({ output: 'answer', firstTokenMs: 8, totalMs: 20 });
     expect(order).toEqual(['start-sdk', 'inside-generation', 'end-generation']);
     expect(generation.update).toHaveBeenCalledWith({
       output: 'answer',
-      usageDetails: { input: 3, output: 2 },
+      metadata: expect.objectContaining({ round: 0, firstTokenMs: 8, totalMs: 20 }),
     });
     await telemetry.shutdown();
     expect(order.slice(-2)).toEqual(['flush', 'shutdown-sdk']);
+  });
+
+  it('delegates feedback scores to the configured score transport', () => {
+    const { dependencies } = makeDependencies();
+    const telemetry = createTelemetryService(
+      {
+        langfuseBaseUrl: 'https://langfuse.example.test',
+        langfusePublicKey: 'public-key',
+        langfuseSecretKey: 'secret-key',
+      },
+      dependencies,
+    );
+
+    telemetry.recordScore({ ...turn, name: 'user-feedback', value: 1 });
+
+    expect(dependencies.fetchScore).toHaveBeenCalledOnce();
   });
 
   it('omits input when content recording is disabled and accepts absent optional environment', () => {
@@ -138,12 +136,16 @@ describe('createTelemetryService', () => {
       model: 'gemini-2.5-flash',
       input: { secret: 'not-recorded' },
     });
-    observation?.finish({ output: 'must-not-be-recorded', usageDetails: { input: 1, output: 1 } });
+    observation?.finish({ output: 'must-not-be-recorded', firstTokenMs: 1, totalMs: 2 });
     observation?.finish({});
 
     expect(calls[1]?.attributes).not.toHaveProperty('input');
-    expect(generation.update).toHaveBeenCalledWith({ usageDetails: { input: 1, output: 1 } });
-    expect(generation.update).toHaveBeenLastCalledWith({});
+    expect(generation.update).toHaveBeenCalledWith({
+      metadata: expect.objectContaining({ round: 0, firstTokenMs: 1, totalMs: 2 }),
+    });
+    expect(generation.update).toHaveBeenLastCalledWith({
+      metadata: expect.objectContaining({ round: 0 }),
+    });
     expect(dependencies.createProcessor).toHaveBeenCalledWith({
       baseUrl: 'https://langfuse.example.test',
       publicKey: 'public-key',
@@ -209,44 +211,6 @@ describe('createTelemetryService', () => {
       ...turn,
       events: [makeToolEvent('call-3', 'late', 1, 'failed')],
     });
-  });
-
-  it('sends user-feedback scores through the official Langfuse API client', async () => {
-    const { dependencies } = makeDependencies();
-    const telemetry = createTelemetryService(
-      {
-        langfuseBaseUrl: 'https://langfuse.example.test',
-        langfusePublicKey: 'public-key',
-        langfuseSecretKey: 'secret-key',
-      },
-      dependencies,
-    );
-    telemetry.recordScore({ ...turn, name: 'user-feedback', value: -1, comment: 'Not useful' });
-    await Promise.resolve();
-
-    const client = vi.mocked(dependencies.createApiClient).mock.results[0]?.value;
-    expect(client?.scores.create).toHaveBeenCalledWith(
-      {
-        traceId: turn.turnId,
-        sessionId: turn.sessionId,
-        name: 'user-feedback',
-        value: -1,
-        dataType: 'NUMERIC',
-        comment: 'Not useful',
-      },
-      { maxRetries: 0, timeoutInSeconds: 3 },
-    );
-    telemetry.recordScore({ ...turn, name: 'user-feedback', value: 1 });
-    expect(client?.scores.create).toHaveBeenLastCalledWith(
-      {
-        traceId: turn.turnId,
-        sessionId: turn.sessionId,
-        name: 'user-feedback',
-        value: 1,
-        dataType: 'NUMERIC',
-      },
-      { maxRetries: 0, timeoutInSeconds: 3 },
-    );
   });
 
   it('records dictation metrics and includes text only when content recording is enabled', () => {
@@ -385,6 +349,9 @@ describe('createTelemetryService', () => {
       })
       .mockImplementationOnce(() => {
         throw { name: 'PrivateFailure' };
+      })
+      .mockImplementationOnce(() => {
+        throw { statusCode: 503 };
       });
     telemetry.recordEvents({
       ...turn,
@@ -396,35 +363,20 @@ describe('createTelemetryService', () => {
       turnId: 'b'.repeat(32),
       events: [makeToolEvent('call-2', 'users.list', 1, 'failed')],
     });
-
-    const client = vi.mocked(dependencies.createApiClient).mock.results[0]?.value;
-    vi.mocked(client!.scores.create).mockImplementationOnce(() => {
-      throw new Error('synchronous score detail');
+    telemetry.recordEvents({
+      ...turn,
+      turnId: 'b'.repeat(32),
+      events: [makeToolEvent('call-3', 'users.list', 1, 'failed')],
     });
-    telemetry.recordScore({ ...turn, name: 'user-feedback', value: 1 });
-    vi.mocked(client!.scores.create)
-      .mockRejectedValueOnce(Object.assign(new Error('HTTP response body'), { statusCode: 503 }))
-      .mockRejectedValueOnce(Object.assign(new Error('HTTP response body'), { statusCode: 503 }));
-    telemetry.recordScore({ ...turn, name: 'user-feedback', value: -1 });
-    telemetry.recordScore({ ...turn, name: 'user-feedback', value: -1 });
+
     await Promise.resolve();
 
     const warnings = vi
       .mocked(dependencies.warn)
       .mock.calls.map(([message]) => message)
       .join('\n');
-    expect(
-      vi.mocked(dependencies.warn).mock.calls.filter(([message]) => message.includes('HTTP 503')),
-    ).toHaveLength(1);
-    expect(
-      vi
-        .mocked(dependencies.warn)
-        .mock.calls.filter(([message]) => message.includes('UnknownError')),
-    ).toHaveLength(1);
-    expect(warnings).toContain('HTTP 503');
     expect(warnings).toContain('UnknownError');
-    expect(warnings).not.toContain('detail');
-    expect(warnings).not.toContain('HTTP response body');
+    expect(warnings).toContain('HTTP 503');
   });
 
   it('creates one deterministic round-zero root and parents every round and event to it', () => {
@@ -486,6 +438,9 @@ describe('createTelemetryService', () => {
 
   it('starts and shuts down the official runtime without sending spans to Langfuse', async () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const fetchScore = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 200 }));
     createTelemetryService({ langfusePublicKey: 'configured' });
 
     const telemetry = createTelemetryService({
@@ -494,6 +449,7 @@ describe('createTelemetryService', () => {
       langfuseSecretKey: 'secret-key',
       telemetryRecordContent: false,
     });
+    telemetry.recordScore({ ...turn, name: 'user-feedback', value: 1 });
     const observation = telemetry.beginChat({
       telemetry: turn,
       provider: 'openai',
@@ -502,6 +458,9 @@ describe('createTelemetryService', () => {
     expect(observation?.run(() => 'context-preserved')).toBe('context-preserved');
     telemetry.beginDictation('session-id', turn.userId);
     await telemetry.shutdown();
+    await Promise.resolve();
+    expect(fetchScore).toHaveBeenCalledOnce();
+    fetchScore.mockRestore();
     warning.mockRestore();
   });
 });

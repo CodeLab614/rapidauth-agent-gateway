@@ -2,7 +2,7 @@ import { APICallError, type TextStreamPart, type ToolSet } from 'ai';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ChatSseEvent } from './contract';
-import type { ChatTelemetryObservation, TelemetryService } from '../telemetry/telemetry';
+import { makeChatTelemetryService } from '../testing/telemetry-fixtures';
 import {
   classifyStreamError,
   formatSseEvent,
@@ -20,6 +20,15 @@ const PROVIDER_ERROR = {
   code: 'PROVIDER_UNAVAILABLE',
   message: 'Provider streaming failed',
 } as const;
+
+const telemetryContext = {
+  turnId: '0123456789abcdef0123456789abcdef',
+  sessionId: 'conversation-1',
+  userId: 'a'.repeat(64),
+  pluginVersion: '0.8.0',
+  locale: 'es-MX',
+  round: 1,
+};
 
 async function collectEvents(events: AsyncIterable<ChatSseEvent>): Promise<ChatSseEvent[]> {
   const collected: ChatSseEvent[] = [];
@@ -201,19 +210,7 @@ describe('stream-chat', () => {
 
   describe('streamChatEvents', () => {
     it('streams text deltas and finish usage while ignoring unrelated SDK parts', async () => {
-      const observation: ChatTelemetryObservation = {
-        run: (operation) => operation(),
-        finish: vi.fn(),
-      };
-      const telemetryService: TelemetryService = {
-        enabled: true,
-        recordContent: false,
-        beginChat: vi.fn(() => observation),
-        recordEvents: vi.fn(),
-        recordScore: vi.fn(),
-        beginDictation: vi.fn(() => undefined),
-        shutdown: vi.fn(async () => undefined),
-      };
+      const { observation, service: telemetryService } = makeChatTelemetryService();
       const controller = new AbortController();
       const streamTextFn = mockStreamText([
         { type: 'start' },
@@ -284,9 +281,7 @@ describe('stream-chat', () => {
         recordInputs: false,
         recordOutputs: false,
       });
-      expect(observation.finish).toHaveBeenCalledWith({
-        usageDetails: { input: 15, output: 7, input_cached: 4, reasoning: 2 },
-      });
+      expect(observation.finish).toHaveBeenCalledWith({ firstTokenMs: 10, totalMs: 20 });
 
       expect(events).toEqual([
         { event: 'text-delta', data: { delta: 'Hello, ' } },
@@ -404,8 +399,8 @@ describe('stream-chat', () => {
 
     it('yields a classified error event and stops cleanly without emitting subsequent finish', async () => {
       const secret = 'sk-ant-invalid-secret';
+      const { observation, service: telemetryService } = makeChatTelemetryService();
       const streamTextFn = mockStreamText([
-        { type: 'text-delta', id: 'txt_1', text: 'partial' },
         {
           type: 'error',
           error: makeApiCallError({ statusCode: 401, message: `Rejected ${secret}` }),
@@ -425,23 +420,30 @@ describe('stream-chat', () => {
             apiKey: secret,
             model: 'claude-sonnet-4-6',
             messages: [{ role: 'user', content: 'Hi' }],
+            telemetry: telemetryContext,
           },
-          { streamTextFn },
+          {
+            streamTextFn,
+            telemetryService,
+            now: (() => {
+              let time = 100;
+              return () => (time += 10);
+            })(),
+          },
         ),
       );
 
-      expect(events).toEqual([
-        { event: 'text-delta', data: { delta: 'partial' } },
-        { event: 'error', data: INVALID_KEY_ERROR },
-      ]);
+      expect(events).toEqual([{ event: 'error', data: INVALID_KEY_ERROR }]);
+      expect(observation.finish).toHaveBeenCalledWith({ firstTokenMs: 10, totalMs: 10 });
       expect(JSON.stringify(events)).not.toContain(secret);
     });
 
     it('catches mid-stream thrown errors and yields a classified error event', async () => {
       const secret = 'sk-thrown-secret';
+      const { observation, service: telemetryService } = makeChatTelemetryService();
       const streamTextFn = vi.fn<StreamTextFn>().mockReturnValue({
         fullStream: (async function* () {
-          yield { type: 'text-delta', id: 'txt_1', text: 'before crash' };
+          yield { type: 'start' };
           throw new Error(`socket hang up with ${secret}`);
         })(),
       });
@@ -453,16 +455,24 @@ describe('stream-chat', () => {
             apiKey: secret,
             model: 'openai/gpt-4.1',
             messages: [{ role: 'user', content: 'Hello' }],
+            telemetry: telemetryContext,
           },
-          { streamTextFn },
+          {
+            streamTextFn,
+            telemetryService,
+            now: (() => {
+              let time = 100;
+              return () => (time += 10);
+            })(),
+          },
         ),
       );
 
-      expect(events).toEqual([
-        { event: 'text-delta', data: { delta: 'before crash' } },
-        { event: 'error', data: PROVIDER_ERROR },
-      ]);
+      expect(events).toEqual([{ event: 'error', data: PROVIDER_ERROR }]);
+      expect(observation.finish).toHaveBeenCalledWith({ firstTokenMs: 10, totalMs: 10 });
       expect(JSON.stringify(events)).not.toContain(secret);
+      expect(telemetryService.beginDictation('session', 'user')).toBeUndefined();
+      await telemetryService.shutdown();
     });
 
     it('uses the default Vercel AI SDK streamText when no streamTextFn override is passed', async () => {
