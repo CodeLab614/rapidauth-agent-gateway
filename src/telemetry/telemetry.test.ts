@@ -43,10 +43,17 @@ function makeDependencies() {
       }),
     })) as unknown as TelemetryDependencies['createSdk'],
     createIntegration: vi.fn(() => ({})) as TelemetryDependencies['createIntegration'],
+    createApiClient: vi.fn((options) => {
+      options.environment();
+      options.baseUrl?.();
+      options.username?.();
+      options.password?.();
+      return { scores: { create: vi.fn(async () => undefined) } };
+    }) as unknown as TelemetryDependencies['createApiClient'],
     registerTelemetry: vi.fn(),
     startObservation: vi.fn((name, attributes, options) => {
       calls.push({ name, attributes, options });
-      return name === 'agent-turn' ? rootSpan : generation;
+      return name === 'agent-turn' || name === 'dictation-session' ? rootSpan : generation;
     }) as unknown as TelemetryDependencies['startObservation'],
     propagateAttributes: vi.fn((_attributes, callback) =>
       callback(),
@@ -69,6 +76,9 @@ describe('createTelemetryService', () => {
     expect(telemetry.beginChat({ telemetry: turn, provider: 'openai', model: 'gpt-4.1' })).toBe(
       undefined,
     );
+    telemetry.recordEvents({ ...turn, events: [] });
+    telemetry.recordScore({ ...turn, name: 'user-feedback', value: 1 });
+    expect(telemetry.beginDictation('session-id', turn.userId)).toBe(undefined);
     await telemetry.shutdown();
     expect(dependencies.createSdk).not.toHaveBeenCalled();
   });
@@ -177,6 +187,196 @@ describe('createTelemetryService', () => {
     });
   });
 
+  it('records safe tool and confirmation observations and updates the turn summary', () => {
+    const { dependencies, calls, rootSpan } = makeDependencies();
+    const telemetry = createTelemetryService(
+      {
+        langfuseBaseUrl: 'https://langfuse.example.test',
+        langfusePublicKey: 'public-key',
+        langfuseSecretKey: 'secret-key',
+        telemetryRecordContent: true,
+      },
+      dependencies,
+    );
+    telemetry.recordEvents({
+      ...turn,
+      events: [
+        {
+          type: 'tool',
+          toolCallId: 'call-1',
+          actionName: 'users.list',
+          startedAt: '2026-11-30T12:00:00.000Z',
+          durationMs: 12,
+          outcome: 'executed',
+        },
+        {
+          type: 'confirmation',
+          toolCallId: 'call-2',
+          actionName: 'users.delete',
+          outcome: 'confirmed',
+          decidedAt: '2026-11-30T12:00:01.000Z',
+        },
+        { type: 'turn', totalMs: 100, rounds: 2, toolCalls: 2, aborted: false },
+      ],
+    });
+
+    expect(calls.map((call) => call.name)).toEqual([
+      'tool:users.list',
+      'confirmation:users.delete',
+      'agent-turn',
+    ]);
+    expect(calls[0]?.attributes).toEqual({
+      metadata: {
+        sessionId: turn.sessionId,
+        userId: turn.userId,
+        gatewayVersion: '0.5.0',
+        toolCallId: 'call-1',
+        outcome: 'executed',
+        durationMs: 12,
+      },
+    });
+    expect(calls[0]?.options).toMatchObject({ startTime: new Date('2026-11-30T12:00:00.000Z') });
+    expect(calls[2]?.attributes).toMatchObject({
+      metadata: { totalMs: 100, rounds: 2, toolCalls: 2, aborted: false },
+    });
+    expect(rootSpan.end).toHaveBeenCalledOnce();
+  });
+
+  it('sends user-feedback scores through the official Langfuse API client', async () => {
+    const { dependencies } = makeDependencies();
+    const telemetry = createTelemetryService(
+      {
+        langfuseBaseUrl: 'https://langfuse.example.test',
+        langfusePublicKey: 'public-key',
+        langfuseSecretKey: 'secret-key',
+      },
+      dependencies,
+    );
+    telemetry.recordScore({ ...turn, name: 'user-feedback', value: -1, comment: 'Not useful' });
+    await Promise.resolve();
+
+    const client = vi.mocked(dependencies.createApiClient).mock.results[0]?.value;
+    expect(client?.scores.create).toHaveBeenCalledWith(
+      [
+        {
+          traceId: turn.turnId,
+          sessionId: turn.sessionId,
+          name: 'user-feedback',
+          value: -1,
+          dataType: 'NUMERIC',
+          comment: 'Not useful',
+        },
+      ],
+      { maxRetries: 0, timeoutInSeconds: 3 },
+    );
+  });
+
+  it('records dictation metrics and includes text only when content recording is enabled', () => {
+    const { dependencies, calls, rootSpan } = makeDependencies();
+    const telemetry = createTelemetryService(
+      {
+        langfuseBaseUrl: 'https://langfuse.example.test',
+        langfusePublicKey: 'public-key',
+        langfuseSecretKey: 'secret-key',
+      },
+      dependencies,
+    );
+    const dictation = telemetry.beginDictation('session-id', 'b'.repeat(64));
+    dictation?.finish({
+      audioDurationSeconds: 3.25,
+      chunkCount: 4,
+      partialLatencyAverageMs: 14,
+      partialLatencyMaxMs: 22,
+      phraseCount: 2,
+      result: 'finished',
+      text: 'private transcript',
+    });
+
+    expect(calls[0]?.name).toBe('dictation-session');
+    expect(calls[0]?.attributes).toEqual({
+      metadata: {
+        sessionId: 'session-id',
+        userId: 'b'.repeat(64),
+        gatewayVersion: '0.5.0',
+      },
+    });
+    expect(rootSpan.update).toHaveBeenCalledWith({
+      metadata: {
+        sessionId: 'session-id',
+        userId: 'b'.repeat(64),
+        gatewayVersion: '0.5.0',
+        audioDurationSeconds: 3.25,
+        chunkCount: 4,
+        partialLatencyAverageMs: 14,
+        partialLatencyMaxMs: 22,
+        phraseCount: 2,
+        result: 'finished',
+      },
+    });
+    expect(JSON.stringify(vi.mocked(rootSpan.update).mock.calls)).not.toContain(
+      'private transcript',
+    );
+  });
+
+  it('records dictation transcript text only when content recording is enabled', () => {
+    const { dependencies, rootSpan } = makeDependencies();
+    const telemetry = createTelemetryService(
+      {
+        langfuseBaseUrl: 'https://langfuse.example.test',
+        langfusePublicKey: 'public-key',
+        langfuseSecretKey: 'secret-key',
+        telemetryRecordContent: true,
+      },
+      dependencies,
+    );
+    telemetry.beginDictation('session-id', 'b'.repeat(64))?.finish({
+      audioDurationSeconds: 1,
+      chunkCount: 1,
+      partialLatencyAverageMs: 2,
+      partialLatencyMaxMs: 2,
+      phraseCount: 1,
+      result: 'finished',
+      text: 'transcript opted in',
+    });
+    expect(rootSpan.update).toHaveBeenCalledWith(
+      expect.objectContaining({ output: 'transcript opted in' }),
+    );
+  });
+
+  it('swallows Langfuse event and score failures', async () => {
+    const { dependencies } = makeDependencies();
+    vi.mocked(dependencies.startObservation).mockImplementationOnce(() => {
+      throw new Error('private exporter detail');
+    });
+    const telemetry = createTelemetryService(
+      {
+        langfuseBaseUrl: 'https://langfuse.example.test',
+        langfusePublicKey: 'public-key',
+        langfuseSecretKey: 'secret-key',
+      },
+      dependencies,
+    );
+    expect(() =>
+      telemetry.recordEvents({
+        ...turn,
+        events: [
+          {
+            type: 'tool',
+            toolCallId: 'call-1',
+            actionName: 'users.list',
+            startedAt: '2026-11-30T12:00:00.000Z',
+            durationMs: 12,
+            outcome: 'executed',
+          },
+        ],
+      }),
+    ).not.toThrow();
+    const client = vi.mocked(dependencies.createApiClient).mock.results[0]?.value;
+    vi.mocked(client!.scores.create).mockRejectedValueOnce(new Error('private HTTP detail'));
+    expect(() => telemetry.recordScore({ ...turn, name: 'user-feedback', value: 1 })).not.toThrow();
+    await Promise.resolve();
+  });
+
   it('starts and shuts down the official runtime without sending spans to Langfuse', async () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const partial = createTelemetryService({ langfusePublicKey: 'configured' });
@@ -220,6 +420,9 @@ describe('registerTelemetryShutdown', () => {
       enabled: true,
       recordContent: false,
       beginChat: vi.fn(() => undefined),
+      recordEvents: vi.fn(),
+      recordScore: vi.fn(),
+      beginDictation: vi.fn(() => undefined),
       shutdown: vi.fn(async () => undefined),
     };
 
@@ -248,6 +451,9 @@ describe('registerTelemetryShutdown', () => {
       enabled: true,
       recordContent: false,
       beginChat: vi.fn(() => undefined),
+      recordEvents: vi.fn(),
+      recordScore: vi.fn(),
+      beginDictation: vi.fn(() => undefined),
       shutdown: vi.fn(async () => {
         throw new Error('sanitized failure');
       }),

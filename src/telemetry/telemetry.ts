@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { registerTelemetry, type Telemetry } from 'ai';
+import { LangfuseAPIClient } from '@langfuse/core';
 import { LangfuseSpanProcessor, type LangfuseSpanProcessorParams } from '@langfuse/otel';
 import { propagateAttributes, startObservation, type LangfuseSpan } from '@langfuse/tracing';
 import { LangfuseVercelAiSdkIntegration } from '@langfuse/vercel-ai-sdk';
@@ -9,6 +10,7 @@ import { NodeSDK } from '@opentelemetry/sdk-node';
 import { GATEWAY_VERSION } from '../contract';
 import type { GatewayEnv } from '../env';
 import type { ChatTelemetry, ReasoningEffort } from '../chat/contract';
+import type { TelemetryEventsRequest, TelemetryScoreRequest } from './contract';
 
 // Minimal span interface needed to record a chat generation.
 export interface TelemetryObservation {
@@ -38,11 +40,30 @@ export interface ChatTelemetryObservation {
   finish(result: FinishChatTelemetryParams): void;
 }
 
+// Metrics attached when one live dictation session finishes.
+export interface DictationTelemetryResult {
+  audioDurationSeconds: number;
+  chunkCount: number;
+  partialLatencyAverageMs: number;
+  partialLatencyMaxMs: number;
+  phraseCount: number;
+  result: 'finished' | 'cancelled' | 'expired';
+  text?: string;
+}
+
+// Active Langfuse trace for one live dictation session.
+export interface DictationTelemetryObservation {
+  finish(result: DictationTelemetryResult): void;
+}
+
 // Runtime operations needed to initialize Langfuse and create chat traces.
 export interface TelemetryService {
   enabled: boolean;
   recordContent: boolean;
   beginChat(params: BeginChatTelemetryParams): ChatTelemetryObservation | undefined;
+  recordEvents(params: TelemetryEventsRequest): void;
+  recordScore(params: TelemetryScoreRequest): void;
+  beginDictation(sessionId: string, userId: string): DictationTelemetryObservation | undefined;
   shutdown(): Promise<void>;
 }
 
@@ -62,6 +83,7 @@ export interface TelemetryDependencies {
   createProcessor(options: LangfuseSpanProcessorParams): LangfuseSpanProcessor;
   createSdk(processor: LangfuseSpanProcessor): Pick<NodeSDK, 'start' | 'shutdown'>;
   createIntegration(): Telemetry;
+  createApiClient(options: LangfuseAPIClient.Options): LangfuseAPIClient;
   registerTelemetry(integration: Telemetry): void;
   startObservation: typeof startObservation;
   propagateAttributes: typeof propagateAttributes;
@@ -75,6 +97,7 @@ const DEFAULT_DEPENDENCIES: TelemetryDependencies = {
   createProcessor: (options) => new LangfuseSpanProcessor(options),
   createSdk: (processor) => new NodeSDK({ spanProcessors: [processor] }),
   createIntegration: () => new LangfuseVercelAiSdkIntegration(),
+  createApiClient: (options) => new LangfuseAPIClient(options),
   registerTelemetry,
   startObservation,
   propagateAttributes,
@@ -149,18 +172,146 @@ export function createTelemetryService(
       enabled: false,
       recordContent: false,
       beginChat: () => undefined,
+      recordEvents: () => undefined,
+      recordScore: () => undefined,
+      beginDictation: () => undefined,
       shutdown: async () => undefined,
     };
   }
 
   const processor = dependencies.createProcessor(buildProcessorOptions(env));
   const sdk = dependencies.createSdk(processor);
+  const apiClient = dependencies.createApiClient({
+    environment: () => 'node',
+    baseUrl: () => env.langfuseBaseUrl!,
+    username: () => env.langfusePublicKey!,
+    password: () => env.langfuseSecretKey!,
+  });
   sdk.start();
   dependencies.registerTelemetry(dependencies.createIntegration());
 
   return {
     enabled: true,
     recordContent: env.telemetryRecordContent ?? false,
+    recordEvents(params) {
+      for (const event of params.events) {
+        try {
+          const commonMetadata = {
+            sessionId: params.sessionId,
+            userId: params.userId,
+            gatewayVersion: GATEWAY_VERSION,
+          };
+          if (event.type === 'turn') {
+            const root = dependencies.propagateAttributes(
+              {
+                traceName: 'agent-turn',
+                sessionId: params.sessionId,
+                userId: params.userId,
+                metadata: { ...commonMetadata, ...event },
+              },
+              () =>
+                dependencies.startObservation(
+                  'agent-turn',
+                  { metadata: { ...commonMetadata, ...event } },
+                  {
+                    parentSpanContext: {
+                      traceId: params.turnId,
+                      spanId: dependencies.createSpanId(),
+                      traceFlags: 1,
+                    },
+                  },
+                ),
+            );
+            root.end();
+            continue;
+          }
+
+          const startedAt = event.type === 'tool' ? event.startedAt : event.decidedAt;
+          const name = `${event.type}:${event.actionName}`;
+          const observation = dependencies.startObservation(
+            name,
+            {
+              metadata: {
+                ...commonMetadata,
+                toolCallId: event.toolCallId,
+                outcome: event.outcome,
+                ...(event.type === 'tool' ? { durationMs: event.durationMs } : {}),
+              },
+            },
+            {
+              startTime: new Date(startedAt),
+              parentSpanContext: {
+                traceId: params.turnId,
+                spanId: dependencies.createSpanId(),
+                traceFlags: 1,
+              },
+            },
+          );
+          observation.end();
+        } catch {
+          // Telemetry failures never affect the plugin's turn completion.
+        }
+      }
+    },
+    recordScore(params) {
+      try {
+        void apiClient.scores
+          .create(
+            [
+              {
+                traceId: params.turnId,
+                sessionId: params.sessionId,
+                name: params.name,
+                value: params.value,
+                dataType: 'NUMERIC',
+                ...(params.comment !== undefined ? { comment: params.comment } : {}),
+              },
+            ],
+            { maxRetries: 0, timeoutInSeconds: 3 },
+          )
+          .catch(() => undefined);
+      } catch {
+        // A rejected score request never affects the HTTP acknowledgement.
+      }
+    },
+    beginDictation(sessionId, userId) {
+      const traceId = randomBytes(16).toString('hex');
+      const metadata = { sessionId, userId, gatewayVersion: GATEWAY_VERSION };
+      const span = dependencies.propagateAttributes(
+        { traceName: 'dictation-session', sessionId, userId, metadata },
+        () =>
+          dependencies.startObservation(
+            'dictation-session',
+            { metadata },
+            {
+              parentSpanContext: {
+                traceId,
+                spanId: dependencies.createSpanId(),
+                traceFlags: 1,
+              },
+            },
+          ),
+      );
+      return {
+        finish(result) {
+          span.update({
+            metadata: {
+              ...metadata,
+              audioDurationSeconds: result.audioDurationSeconds,
+              chunkCount: result.chunkCount,
+              partialLatencyAverageMs: result.partialLatencyAverageMs,
+              partialLatencyMaxMs: result.partialLatencyMaxMs,
+              phraseCount: result.phraseCount,
+              result: result.result,
+            },
+            ...(env.telemetryRecordContent && result.text !== undefined
+              ? { output: result.text }
+              : {}),
+          });
+          span.end();
+        },
+      };
+    },
     beginChat(params) {
       const traceAttributes = buildTurnAttributes(params);
       const root = dependencies.propagateAttributes(traceAttributes, () =>

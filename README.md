@@ -64,7 +64,7 @@ Expected response:
 ```json
 {
   "ok": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "keyFingerprint": "64-character-lowercase-sha256-hex-digest"
 }
 ```
@@ -73,19 +73,24 @@ Expected response:
 
 ### Gateway (`rapidauth-agent-gateway`)
 
-| Variable                 | Required | Default                        | Description                                                                                                                                      |
-| ------------------------ | -------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `AGENT_GATEWAY_TOKEN`    | Yes      | —                              | Shared bearer token used to authenticate requests from RapidAuth. Must be at least 16 characters after trimming (generate with `keys:generate`). |
-| `AGENT_KEYS_PRIVATE_KEY` | Yes      | —                              | 2048-bit RSA private key in PEM format (`PKCS#8` or `PKCS#1`). Single-line `.env` values with literal `\n` escapes are normalized automatically. |
-| `PORT`                   | No       | `4100`                         | TCP port the HTTP server listens on. Must be an integer between `1` and `65535`.                                                                 |
-| `AGENT_STT_ENABLED`      | No       | `true`                         | Enables local speech-to-text on `POST /v1/audio/transcriptions`. When `false` the endpoint answers `503 TRANSCRIPTION_UNAVAILABLE`.              |
-| `AGENT_STT_ENGINE`       | No       | `parakeet`                     | Local engine: `parakeet` (NVIDIA Parakeet TDT 0.6B v3 int8 with Silero VAD) or `whisper` (Transformers.js).                                      |
-| `AGENT_STT_MAX_SESSIONS` | No       | `4`                            | Maximum concurrent live dictation sessions, from `1` to `32`.                                                                                    |
-| `AGENT_STT_MODEL`        | No       | `onnx-community/whisper-small` | Hugging Face ONNX Whisper model used only when `AGENT_STT_ENGINE=whisper`.                                                                       |
-| `AGENT_STT_CACHE_DIR`    | No       | `.cache/stt-models`            | Directory where Parakeet, Silero VAD, and Whisper models are cached (a volume in Docker Compose).                                                |
-| `AGENT_STT_OPENAI_MODEL` | No       | `gpt-4o-mini-transcribe`       | Audio transcription model used with the user's OpenAI key for dictation.                                                                         |
-| `AGENT_STT_GOOGLE_MODEL` | No       | `gemini-2.5-flash`             | Gemini model used with the user's Google key for dictation (unless the request names a `gemini*` model).                                         |
-| `AGENT_STT_WARMUP`       | No       | `false`                        | When `true`, starts loading the model at boot (non-blocking) instead of on the first dictation request.                                          |
+| Variable                         | Required | Default                        | Description                                                                                                                                      |
+| -------------------------------- | -------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `AGENT_GATEWAY_TOKEN`            | Yes      | —                              | Shared bearer token used to authenticate requests from RapidAuth. Must be at least 16 characters after trimming (generate with `keys:generate`). |
+| `AGENT_KEYS_PRIVATE_KEY`         | Yes      | —                              | 2048-bit RSA private key in PEM format (`PKCS#8` or `PKCS#1`). Single-line `.env` values with literal `\n` escapes are normalized automatically. |
+| `PORT`                           | No       | `4100`                         | TCP port the HTTP server listens on. Must be an integer between `1` and `65535`.                                                                 |
+| `AGENT_STT_ENABLED`              | No       | `true`                         | Enables local speech-to-text on `POST /v1/audio/transcriptions`. When `false` the endpoint answers `503 TRANSCRIPTION_UNAVAILABLE`.              |
+| `AGENT_STT_ENGINE`               | No       | `parakeet`                     | Local engine: `parakeet` (NVIDIA Parakeet TDT 0.6B v3 int8 with Silero VAD) or `whisper` (Transformers.js).                                      |
+| `AGENT_STT_MAX_SESSIONS`         | No       | `4`                            | Maximum concurrent live dictation sessions, from `1` to `32`.                                                                                    |
+| `AGENT_STT_MODEL`                | No       | `onnx-community/whisper-small` | Hugging Face ONNX Whisper model used only when `AGENT_STT_ENGINE=whisper`.                                                                       |
+| `AGENT_STT_CACHE_DIR`            | No       | `.cache/stt-models`            | Directory where Parakeet, Silero VAD, and Whisper models are cached (a volume in Docker Compose).                                                |
+| `AGENT_STT_OPENAI_MODEL`         | No       | `gpt-4o-mini-transcribe`       | Audio transcription model used with the user's OpenAI key for dictation.                                                                         |
+| `AGENT_STT_GOOGLE_MODEL`         | No       | `gemini-2.5-flash`             | Gemini model used with the user's Google key for dictation (unless the request names a `gemini*` model).                                         |
+| `AGENT_STT_WARMUP`               | No       | `false`                        | When `true`, starts loading the model at boot (non-blocking) instead of on the first dictation request.                                          |
+| `LANGFUSE_BASE_URL`              | No       | —                              | Langfuse base URL, for example `http://127.0.0.1:3000` for the official self-hosted Compose deployment.                                          |
+| `LANGFUSE_PUBLIC_KEY`            | No       | —                              | Langfuse project public key. Configure with the matching secret key and base URL to enable telemetry.                                            |
+| `LANGFUSE_SECRET_KEY`            | No       | —                              | Langfuse project secret key. Never send Langfuse credentials to the plugin.                                                                      |
+| `LANGFUSE_ENVIRONMENT`           | No       | —                              | Optional Langfuse environment label, such as `preview` or `production`.                                                                          |
+| `AGENT_TELEMETRY_RECORD_CONTENT` | No       | `false`                        | When enabled, records chat prompts, responses, tool calls, and dictation transcripts. Tool and confirmation events remain metadata-only.         |
 
 ### Companion Variables in RapidAuth (`rapidauth-plugin-agent`)
 
@@ -96,6 +101,47 @@ Configure these matching values in your RapidAuth application:
 | `AGENT_GATEWAY_URL`     | Yes      | Base URL of the gateway (for example `https://gateway.example.com` in production, or `http://localhost:4100` locally).      |
 | `AGENT_GATEWAY_TOKEN`   | Yes      | Must match the gateway's `AGENT_GATEWAY_TOKEN` exactly.                                                                     |
 | `AGENT_KEYS_PUBLIC_KEY` | Yes      | Matching RSA public key in PEM format (SPKI). Used by RapidAuth to encrypt provider keys and verify `keyFingerprint` match. |
+
+## Telemetry with Langfuse
+
+The gateway is the only service that sends telemetry to Langfuse and holds the Langfuse project credentials. Telemetry is optional: the gateway returns the same chat and telemetry endpoint responses when Langfuse is off.
+
+### Run the official Langfuse Docker Compose stack
+
+For a local self-hosted instance, use Langfuse's [official Docker Compose deployment](https://langfuse.com/self-hosting/deployment/docker-compose) and its [official Compose file](https://github.com/langfuse/langfuse/blob/main/docker-compose.yml):
+
+```bash
+git clone --depth=1 https://github.com/langfuse/langfuse.git
+cd langfuse
+```
+
+Replace every `CHANGEME` placeholder in the official Compose file with your own strong secrets. Generate fresh values instead of using the example defaults; for example, use `openssl rand -hex 32` for `SALT`, `NEXTAUTH_SECRET`, and `ENCRYPTION_KEY`, and unique passwords for the database, Redis, ClickHouse, and MinIO. Set the MinIO upload secret keys to the same value as `MINIO_ROOT_PASSWORD`, as required by the Compose stack. Add these local Compose settings to its `.env` file:
+
+```env
+COMPOSE_PROJECT_NAME=rapidauth-langfuse-local
+TELEMETRY_ENABLED=false
+```
+
+`COMPOSE_PROJECT_NAME` scopes container, network, and volume names so this stack stays separate from other Compose projects on the machine. Keep the name unique for every local Langfuse installation. Start it with:
+
+```bash
+docker compose up -d
+```
+
+Open `http://127.0.0.1:3000`, create a project, and copy its public and secret API keys. Set the gateway's `LANGFUSE_BASE_URL` to `http://127.0.0.1:3000` and configure `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in the gateway's own `.env`. Set `LANGFUSE_ENVIRONMENT` if you want an environment label. Then restart the gateway. Stop this stack from the Langfuse checkout with `docker compose down`.
+
+### What the gateway records
+
+- A trace named `agent-turn` per user turn, using the plugin's `turnId` as the Langfuse trace ID. Each model request is a `chat-round-<round>` generation with provider, model, reasoning effort, plugin and gateway versions, locale, round, token usage, and timing data.
+- Tool and confirmation observations named `tool:<actionName>` and `confirmation:<actionName>`, with their timestamps or duration, outcome, and correlation metadata. A final `turn` event adds total duration, round count, tool call count, abort state, and optional error code to the trace.
+- Numeric `user-feedback` scores (`1` or `-1`) attached to the turn trace, with an optional comment.
+- One `dictation-session` trace per live dictation session, with a SHA-256 hash of the subject as `userId`, audio duration, chunk count, average and maximum provisional-text latency, phrase count, and whether the session finished, was cancelled, or expired.
+
+### Content and privacy
+
+`AGENT_TELEMETRY_RECORD_CONTENT` defaults to `false`, so chat prompts, responses, tool call content, and dictation transcripts are omitted. Set it to `true` only if you want chat content and dictation transcripts stored in Langfuse. Audio is never stored. Tool execution and confirmation events never include tool input or output, even when content recording is enabled. API keys, bearer tokens, and the raw dictation subject are never sent to Langfuse.
+
+If any one of `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, or `LANGFUSE_SECRET_KEY` is missing, telemetry stays disabled. Partial configuration produces a sanitized startup warning that lists only the missing variable names.
 
 ## HTTP Contract (v1)
 
@@ -152,7 +198,7 @@ Response `200 OK`:
 ```json
 {
   "ok": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "keyFingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 }
 ```
@@ -241,9 +287,19 @@ Request body:
         "properties": { "limit": { "type": "integer" } }
       }
     }
-  ]
+  ],
+  "telemetry": {
+    "turnId": "0123456789abcdef0123456789abcdef",
+    "sessionId": "conversation-id",
+    "userId": "<lowercase-sha256-of-user-id>",
+    "pluginVersion": "0.8.0",
+    "locale": "es-MX",
+    "round": 0
+  }
 }
 ```
+
+`telemetry` is optional. Without it, the request creates no Langfuse turn trace. With it, each chat request creates a `chat-round-<round>` generation under the trace whose ID is `turnId`.
 
 Request validation limits:
 
@@ -280,6 +336,8 @@ Each SSE frame follows `event: <type>\ndata: <json>\n\n` using one of four event
 - `finish`: completion metadata (`{ "finishReason": "stop" | "tool-calls" | "length" | "other", "usage": { "inputTokens": number, "outputTokens": number } }`).
 - `error`: mid-stream failure (`{ "code": "INVALID_KEY" | "PROVIDER_UNAVAILABLE", "message": string }`), closing the stream without leaking raw provider errors, stack traces, or decrypted keys.
 
+When chat telemetry is enabled, `finish.usage` may also include `cachedInputTokens` and `reasoningTokens`, and the event may include `timings: { firstTokenMs, totalMs }`.
+
 Example SSE stream:
 
 ```text
@@ -299,6 +357,20 @@ Example mid-stream error frame:
 event: error
 data: {"code":"INVALID_KEY","message":"Provider rejected the API key"}
 ```
+
+#### `POST /v1/telemetry/events`
+
+Bearer-protected endpoint for up to 50 content-free events on a turn. The body is `{ "turnId", "sessionId", "userId", "events": [...] }`, with the same 32-character lowercase hex trace ID, conversation ID, and hashed user ID used by chat telemetry. Event variants:
+
+- `{ "type": "tool", "toolCallId", "actionName", "startedAt", "durationMs", "outcome": "executed" | "failed" | "confirmation_required" | "card_opened" | "not_allowed" }`
+- `{ "type": "confirmation", "toolCallId", "actionName", "outcome": "confirmed" | "cancelled" | "failed" | "expired", "decidedAt" }`
+- `{ "type": "turn", "totalMs", "rounds", "toolCalls", "aborted", "errorCode?" }`
+
+Success is `202 { "ok": true }`, even when Langfuse is disabled. Invalid JSON or schema returns `400 INVALID_REQUEST`. Tool and confirmation events create observations in trace `turnId`; the `turn` event updates its summary metadata. Tool inputs and outputs are not accepted or recorded.
+
+#### `POST /v1/telemetry/scores`
+
+Bearer-protected endpoint accepting `{ "turnId", "sessionId", "userId", "name": "user-feedback", "value": 1 | -1, "comment?" }`. Comments are limited to 500 characters. The gateway creates a numeric Langfuse score attached to trace `turnId` and returns `202 { "ok": true }`, also when Langfuse is disabled. Invalid JSON or schema returns `400 INVALID_REQUEST`.
 
 #### `POST /v1/audio/transcriptions`
 
@@ -333,6 +405,8 @@ The gateway also supports incremental browser dictation with Parakeet v3 and Sil
 Start a session with `POST /v1/audio/dictation/sessions` and `{ "subject": "<user-id>", "sampleRate": 16000 }`. A successful response is `201 { "ok": true, "sessionId": "...", "engine": "parakeet", "maxSeconds": 120, "chunkMaxSeconds": 2 }`. The `subject` must be repeated on each later request.
 
 Send `POST /v1/audio/dictation/sessions/:sessionId/chunks` with `{ "subject": "<user-id>", "seq": 0, "audio": "<base64-pcm16>" }`. Sequence numbers start at 0, increment by one, and chunks can be at most 2 seconds. The response returns `partial` for the currently open phrase and `finals` for phrases closed by a pause. The provisional text is recalculated only after the open phrase grows by at least 0.4 seconds. Audio and transcript text are never written to logs.
+
+With Langfuse enabled, each live session is a `dictation-session` trace. It records the subject's SHA-256 hash as `userId`, audio duration, number of chunks, average and maximum latency for provisional text, phrase count, and the `finished`, `cancelled`, or `expired` result. Audio is never saved; transcript text follows `AGENT_TELEMETRY_RECORD_CONTENT`.
 
 Finish with `POST /v1/audio/dictation/sessions/:sessionId/finish` and `{ "subject": "<user-id>" }`; the response contains any remaining `finals` and the complete `text`. Cancel with `POST /v1/audio/dictation/sessions/:sessionId/cancel` and the same subject body; it returns `{ "ok": true }` without transcription. Sessions expire after 30 seconds without an accepted chunk, allow at most 120 seconds of audio, and share the `AGENT_STT_MAX_SESSIONS` process limit (default 4). Full sessions return `503 TRANSCRIPTION_UNAVAILABLE`; overlong sessions return `413 AUDIO_TOO_LONG`; a missing, expired, or subject-mismatched session returns `404 DICTATION_SESSION_NOT_FOUND`.
 

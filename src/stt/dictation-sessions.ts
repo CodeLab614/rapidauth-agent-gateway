@@ -3,6 +3,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { ParakeetEngine } from './parakeet-engine';
 import type { ParakeetSegmenter } from './parakeet-segmenter';
 import { MAX_AUDIO_SECONDS, STT_SAMPLE_RATE } from './pcm';
+import type { DictationTelemetryObservation, TelemetryService } from '../telemetry/telemetry';
 
 // Fixed live-dictation limits from the gateway contract.
 export const DICTATION_CHUNK_MAX_SECONDS = 2;
@@ -15,6 +16,8 @@ export interface DictationSessionsOptions {
   engine: Pick<ParakeetEngine, 'createSegmenter' | 'transcribeSegment'>;
   maxSessions: number;
   now?: () => number;
+  telemetry?: Pick<TelemetryService, 'beginDictation'>;
+  monotonicNow?: () => number;
 }
 
 // Session creation result used by the HTTP router.
@@ -41,6 +44,10 @@ interface DictationSession {
   partial: string;
   finals: string[];
   queue: Promise<void>;
+  telemetry?: DictationTelemetryObservation;
+  partialLatencyTotalMs: number;
+  partialLatencyCount: number;
+  partialLatencyMaxMs: number;
 }
 
 // Compares subject digests with a fixed-length constant-time operation.
@@ -68,13 +75,26 @@ export interface DictationSessions {
  */
 export function createDictationSessions(options: DictationSessionsOptions): DictationSessions {
   const now = options.now ?? Date.now;
+  const monotonicNow = options.monotonicNow ?? (() => performance.now());
   const sessions = new Map<string, DictationSession>();
   let pendingSessions = 0;
+
+  // Starts a trace without allowing a telemetry fault to reject dictation.
+  const startTelemetry = (sessionId: string, subjectDigest: Buffer) => {
+    try {
+      return options.telemetry?.beginDictation(sessionId, subjectDigest.toString('hex'));
+    } catch {
+      return undefined;
+    }
+  };
 
   const expireIdleSessions = (): void => {
     const cutoff = now() - SESSION_IDLE_MS;
     for (const [sessionId, session] of sessions) {
-      if (session.lastActivity < cutoff) sessions.delete(sessionId);
+      if (session.lastActivity < cutoff) {
+        sessions.delete(sessionId);
+        finishTelemetry(session, 'expired');
+      }
     }
   };
 
@@ -110,6 +130,30 @@ export function createDictationSessions(options: DictationSessionsOptions): Dict
     return finals;
   };
 
+  // Ends session telemetry with content-free metrics and optional transcript text.
+  const finishTelemetry = (
+    session: DictationSession,
+    result: 'finished' | 'cancelled' | 'expired',
+    text?: string,
+  ): void => {
+    try {
+      session.telemetry?.finish({
+        audioDurationSeconds: session.totalSamples / STT_SAMPLE_RATE,
+        chunkCount: session.nextSeq,
+        partialLatencyAverageMs:
+          session.partialLatencyCount === 0
+            ? 0
+            : session.partialLatencyTotalMs / session.partialLatencyCount,
+        partialLatencyMaxMs: session.partialLatencyMaxMs,
+        phraseCount: session.finals.length,
+        result,
+        ...(text !== undefined ? { text } : {}),
+      });
+    } catch {
+      // Telemetry failures never alter a dictation response.
+    }
+  };
+
   return {
     async create(subject) {
       expireIdleSessions();
@@ -120,8 +164,9 @@ export function createDictationSessions(options: DictationSessionsOptions): Dict
       try {
         const segmenter = await options.engine.createSegmenter();
         const sessionId = randomUUID();
+        const subjectDigest = createHash('sha256').update(subject).digest();
         sessions.set(sessionId, {
-          subjectDigest: createHash('sha256').update(subject).digest(),
+          subjectDigest,
           segmenter,
           nextSeq: 0,
           totalSamples: 0,
@@ -130,6 +175,10 @@ export function createDictationSessions(options: DictationSessionsOptions): Dict
           partial: '',
           finals: [],
           queue: Promise.resolve(),
+          telemetry: startTelemetry(sessionId, subjectDigest),
+          partialLatencyTotalMs: 0,
+          partialLatencyCount: 0,
+          partialLatencyMaxMs: 0,
         });
         return { ok: true, sessionId };
       } catch {
@@ -163,7 +212,12 @@ export function createDictationSessions(options: DictationSessionsOptions): Dict
           session.partial = '';
           session.lastPartialSamples = 0;
         } else if (update.open.length - session.lastPartialSamples >= PARTIAL_GROWTH_SAMPLES) {
+          const startedAt = monotonicNow();
           const result = await options.engine.transcribeSegment(update.open);
+          const latencyMs = Math.max(0, monotonicNow() - startedAt);
+          session.partialLatencyTotalMs += latencyMs;
+          session.partialLatencyCount += 1;
+          session.partialLatencyMaxMs = Math.max(session.partialLatencyMaxMs, latencyMs);
           session.partial = result.text.trim();
           session.lastPartialSamples = update.open.length;
         }
@@ -186,6 +240,7 @@ export function createDictationSessions(options: DictationSessionsOptions): Dict
           }
         }
         sessions.delete(sessionId);
+        finishTelemetry(session, 'finished', session.finals.join(' '));
         return { ok: true, finals, text: session.finals.join(' ') };
       });
     },
@@ -194,6 +249,7 @@ export function createDictationSessions(options: DictationSessionsOptions): Dict
       if (session === undefined) return { ok: true };
       await enqueue(session, async () => {
         sessions.delete(sessionId);
+        finishTelemetry(session, 'cancelled');
       });
       return { ok: true };
     },

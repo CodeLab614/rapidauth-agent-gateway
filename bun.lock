@@ -10,6 +10,7 @@
         "@ai-sdk/openai": "4.0.125",
         "@hono/node-server": "2.1.11",
         "@huggingface/transformers": "4.3.2",
+        "@langfuse/core": "6.1.1",
         "@langfuse/otel": "6.1.1",
         "@langfuse/tracing": "6.1.1",
         "@langfuse/vercel-ai-sdk": "6.1.1",

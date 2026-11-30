@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ParakeetSegmenter } from './parakeet-segmenter';
 import type { ParakeetEngine } from './parakeet-engine';
-import { createDictationSessions } from './dictation-sessions';
+import { createDictationSessions, type DictationSessionsOptions } from './dictation-sessions';
 
 function createEngine() {
   const segmenters: Array<{
@@ -120,6 +121,122 @@ describe('dictation session manager', () => {
     expect(await sessions.cancel(created.sessionId, 'user')).toEqual({ ok: true });
     expect(engine.transcribeSegment).not.toHaveBeenCalled();
     expect((await sessions.create('next')).ok).toBe(true);
+  });
+
+  it('records hashed identity, audio totals, provisional latency, and the finished outcome', async () => {
+    const { engine, getSegmenters } = createEngine();
+    const finishTelemetry = vi.fn();
+    const beginDictation = vi.fn(() => ({ finish: finishTelemetry }));
+    const monotonicTimes = [100, 124];
+    const sessions = createDictationSessions({
+      engine,
+      maxSessions: 1,
+      now: () => 0,
+      monotonicNow: () => monotonicTimes.shift() ?? 124,
+      telemetry: { beginDictation } as unknown as DictationSessionsOptions['telemetry'],
+    });
+    const created = await sessions.create('private-subject');
+    if (!created.ok) throw new Error('expected creation');
+    expect(beginDictation).toHaveBeenCalledWith(
+      created.sessionId,
+      createHash('sha256').update('private-subject').digest('hex'),
+    );
+    getSegmenters()[0]!.push.mockReturnValue({
+      finals: [],
+      open: new Float32Array(6400),
+    });
+    await sessions.chunk(created.sessionId, 'private-subject', 0, new Float32Array(16000));
+    await sessions.finish(created.sessionId, 'private-subject');
+
+    expect(finishTelemetry).toHaveBeenCalledWith({
+      audioDurationSeconds: 1,
+      chunkCount: 1,
+      partialLatencyAverageMs: 24,
+      partialLatencyMaxMs: 24,
+      phraseCount: 0,
+      result: 'finished',
+      text: '',
+    });
+  });
+
+  it('records cancelled and expired session outcomes without retaining audio', async () => {
+    const { engine } = createEngine();
+    let now = 0;
+    const finishes: unknown[] = [];
+    const sessions = createDictationSessions({
+      engine,
+      maxSessions: 2,
+      now: () => now,
+      telemetry: {
+        beginDictation: vi.fn(() => ({
+          finish: (result: unknown) => finishes.push(result),
+        })),
+      } as unknown as DictationSessionsOptions['telemetry'],
+    });
+    const cancelled = await sessions.create('cancelled-user');
+    const expired = await sessions.create('expired-user');
+    if (!cancelled.ok || !expired.ok) throw new Error('expected sessions');
+    await sessions.cancel(cancelled.sessionId, 'cancelled-user');
+    now = 30001;
+    await sessions.create('trigger-expiry');
+
+    expect(finishes).toEqual([
+      {
+        audioDurationSeconds: 0,
+        chunkCount: 0,
+        partialLatencyAverageMs: 0,
+        partialLatencyMaxMs: 0,
+        phraseCount: 0,
+        result: 'cancelled',
+      },
+      {
+        audioDurationSeconds: 0,
+        chunkCount: 0,
+        partialLatencyAverageMs: 0,
+        partialLatencyMaxMs: 0,
+        phraseCount: 0,
+        result: 'expired',
+      },
+    ]);
+  });
+
+  it('continues dictation when starting or finishing telemetry throws', async () => {
+    const { engine } = createEngine();
+    const sessions = createDictationSessions({
+      engine,
+      maxSessions: 1,
+      now: () => 0,
+      telemetry: {
+        beginDictation: vi.fn(() => {
+          throw new Error('telemetry is unavailable');
+        }),
+      },
+    });
+    const created = await sessions.create('user');
+    if (!created.ok) throw new Error('expected creation');
+    await expect(sessions.finish(created.sessionId, 'user')).resolves.toEqual({
+      ok: true,
+      finals: [],
+      text: '',
+    });
+
+    const finishingSessions = createDictationSessions({
+      engine,
+      maxSessions: 1,
+      now: () => 0,
+      telemetry: {
+        beginDictation: vi.fn(() => ({
+          finish: () => {
+            throw new Error('telemetry export failed');
+          },
+        })),
+      },
+    });
+    const finishing = await finishingSessions.create('user');
+    if (!finishing.ok) throw new Error('expected creation');
+    await expect(finishingSessions.cancel(finishing.sessionId, 'user')).resolves.toEqual({
+      ok: true,
+    });
   });
 
   it('reserves capacity while the segmenter is loading', async () => {

@@ -31,6 +31,7 @@ import { pcm16ToWav } from '../stt/wav';
 import type { Transcriber } from '../stt/transcriber';
 import type { TelemetryService } from '../telemetry/telemetry';
 import { createDictationRouter } from './v1-audio-dictation';
+import { createTelemetryRouter } from './v1-telemetry';
 
 // Dependencies required to construct the versioned `/v1` router.
 export interface V1RoutesOptions {
@@ -71,10 +72,12 @@ export function createV1Router(options: V1RoutesOptions): Hono {
       ? createDictationSessions({
           engine: options.parakeetEngine,
           maxSessions: options.sttMaxSessions ?? 4,
+          telemetry: options.telemetryService,
         })
       : undefined;
 
   v1.route('/audio/dictation', createDictationRouter(options.gatewayToken, dictationSessions));
+  v1.route('/telemetry', createTelemetryRouter(options.gatewayToken, options.telemetryService));
 
   v1.get('/health', (c) => {
     const body: HealthResponse = {

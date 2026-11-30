@@ -209,6 +209,9 @@ describe('stream-chat', () => {
         enabled: true,
         recordContent: false,
         beginChat: vi.fn(() => observation),
+        recordEvents: vi.fn(),
+        recordScore: vi.fn(),
+        beginDictation: vi.fn(() => undefined),
         shutdown: vi.fn(async () => undefined),
       };
       const controller = new AbortController();

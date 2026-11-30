@@ -34,6 +34,9 @@ function makeService(recordContent: boolean) {
     enabled: true,
     recordContent,
     beginChat: vi.fn(() => observation),
+    recordEvents: vi.fn(),
+    recordScore: vi.fn(),
+    beginDictation: vi.fn(() => undefined),
     shutdown: vi.fn(async () => undefined),
   };
 
