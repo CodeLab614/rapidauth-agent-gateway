@@ -7,6 +7,7 @@ interface SingleScorePayload {
   value: number;
   dataType: 'NUMERIC';
   comment?: string;
+  environment?: string;
 }
 
 // Dependencies used by score delivery without coupling it to telemetry startup.
@@ -14,6 +15,7 @@ export interface ScoreSenderDependencies {
   baseUrl: string;
   publicKey: string;
   secretKey: string;
+  environment?: string;
   fetchScore?: typeof fetch;
   warn: (message: string) => void;
 }
@@ -39,6 +41,7 @@ export function createScoreSender({
   baseUrl,
   publicKey,
   secretKey,
+  environment,
   fetchScore = (...args) => fetch(...args),
   warn,
 }: ScoreSenderDependencies) {
@@ -60,6 +63,7 @@ export function createScoreSender({
           value: params.value,
           dataType: 'NUMERIC',
           ...(params.comment !== undefined ? { comment: params.comment } : {}),
+          ...(environment !== undefined ? { environment } : {}),
         };
         const authorization = Buffer.from(`${publicKey}:${secretKey}`).toString('base64');
         void fetchScore(`${baseUrl.replace(/\/$/, '')}/api/public/scores`, {

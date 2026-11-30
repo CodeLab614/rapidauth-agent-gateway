@@ -16,12 +16,14 @@ const score = {
 function makeScoreSender(
   fetchScore: typeof fetch = vi.fn(async () => new Response(null, { status: 200 })),
   warn = vi.fn(),
+  environment?: string,
 ) {
   return {
     sender: createScoreSender({
       baseUrl: 'https://langfuse.example.test/',
       publicKey: 'public-key',
       secretKey: 'secret-key',
+      environment,
       fetchScore,
       warn,
     }),
@@ -32,7 +34,7 @@ function makeScoreSender(
 
 describe('Langfuse score delivery', () => {
   it('posts one object to the public endpoint with Basic auth and a three-second timeout', async () => {
-    const { sender, fetchScore } = makeScoreSender();
+    const { sender, fetchScore } = makeScoreSender(undefined, undefined, 'preview');
     const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
 
     sender.send(score);
@@ -53,6 +55,7 @@ describe('Langfuse score delivery', () => {
           value: score.value,
           dataType: 'NUMERIC',
           comment: score.comment,
+          environment: 'preview',
         }),
         signal: expect.any(AbortSignal),
       }),
@@ -81,6 +84,7 @@ describe('Langfuse score delivery', () => {
     );
     const [, request] = vi.mocked(fetchScore).mock.calls[0]!;
     expect(JSON.parse(String(request?.body))).not.toHaveProperty('sessionId');
+    expect(JSON.parse(String(request?.body))).not.toHaveProperty('environment');
   });
 
   it('warns safely when the score endpoint responds with a non-success status', async () => {

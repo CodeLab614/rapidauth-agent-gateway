@@ -270,6 +270,7 @@ export function createTelemetryService(
     baseUrl: env.langfuseBaseUrl!,
     publicKey: env.langfusePublicKey!,
     secretKey: env.langfuseSecretKey!,
+    environment: env.langfuseEnvironment,
     fetchScore: dependencies.fetchScore,
     warn: dependencies.warn,
   });
