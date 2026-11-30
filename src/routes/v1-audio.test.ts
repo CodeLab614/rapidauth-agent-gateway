@@ -260,3 +260,24 @@ describe('POST /audio/transcriptions', () => {
     });
   });
 });
+
+describe('live dictation availability', () => {
+  it.each([
+    { sttEnabled: true, sttEngine: 'whisper' as const },
+    { sttEnabled: false, sttEngine: 'parakeet' as const },
+  ])('returns 503 when live sessions are disabled by $sttEngine configuration', async (config) => {
+    const response = await createRouter(undefined, config).request('/audio/dictation/sessions', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${material.gatewayToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ subject: 'user', sampleRate: 16000 }),
+    });
+    expect(response.status).toBe(503);
+    expect(gatewayErrorSchema.parse(await response.json())).toMatchObject({
+      ok: false,
+      code: 'TRANSCRIPTION_UNAVAILABLE',
+    });
+  });
+});

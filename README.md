@@ -64,7 +64,7 @@ Expected response:
 ```json
 {
   "ok": true,
-  "version": "0.2.0",
+  "version": "0.4.0",
   "keyFingerprint": "64-character-lowercase-sha256-hex-digest"
 }
 ```
@@ -130,15 +130,16 @@ Only these provider identifiers are accepted in v1:
 
 Every error response uses `{ "ok": false, "code": "<CODE>", "message": "<summary>" }`. Stack traces, internal errors, and secrets are never returned.
 
-| Code                        | HTTP Status         | Meaning                                                                                       |
-| --------------------------- | ------------------- | --------------------------------------------------------------------------------------------- |
-| `INVALID_REQUEST`           | `400` / `404`       | Malformed JSON, failed schema validation, unsupported provider, or unknown route.             |
-| `UNAUTHORIZED`              | `401`               | Missing, malformed, or invalid `Authorization: Bearer` token.                                 |
-| `DECRYPT_FAILED`            | `422`               | Ciphertext could not be decrypted with `AGENT_KEYS_PRIVATE_KEY` or plaintext key was invalid. |
-| `INVALID_KEY`               | `422` / SSE `error` | The upstream provider rejected the decrypted API key (`401`/`403` or provider auth error).    |
-| `PROVIDER_UNAVAILABLE`      | `502` / `500` / SSE | Upstream provider timed out (`10s`), was unreachable, returned a `5xx`, or failed mid-stream. |
-| `AUDIO_TOO_LONG`            | `413`               | Dictation audio is longer than 120 seconds or the request body exceeds the size limit.        |
-| `TRANSCRIPTION_UNAVAILABLE` | `503`               | Speech-to-text is disabled, or the model failed to load or run.                               |
+| Code                          | HTTP Status         | Meaning                                                                                       |
+| ----------------------------- | ------------------- | --------------------------------------------------------------------------------------------- |
+| `INVALID_REQUEST`             | `400` / `404`       | Malformed JSON, failed schema validation, unsupported provider, or unknown route.             |
+| `UNAUTHORIZED`                | `401`               | Missing, malformed, or invalid `Authorization: Bearer` token.                                 |
+| `DECRYPT_FAILED`              | `422`               | Ciphertext could not be decrypted with `AGENT_KEYS_PRIVATE_KEY` or plaintext key was invalid. |
+| `INVALID_KEY`                 | `422` / SSE `error` | The upstream provider rejected the decrypted API key (`401`/`403` or provider auth error).    |
+| `PROVIDER_UNAVAILABLE`        | `502` / `500` / SSE | Upstream provider timed out (`10s`), was unreachable, returned a `5xx`, or failed mid-stream. |
+| `AUDIO_TOO_LONG`              | `413`               | Dictation audio is longer than 120 seconds or the request body exceeds the size limit.        |
+| `TRANSCRIPTION_UNAVAILABLE`   | `503`               | Speech-to-text is disabled, or the model failed to load or run.                               |
+| `DICTATION_SESSION_NOT_FOUND` | `404`               | Live dictation session does not exist, expired, or belongs to another subject.                |
 
 ### Endpoints
 
@@ -151,7 +152,7 @@ Response `200 OK`:
 ```json
 {
   "ok": true,
-  "version": "0.2.0",
+  "version": "0.4.0",
   "keyFingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 }
 ```
@@ -324,6 +325,16 @@ Operational notes:
 - The selected local model loads lazily on the first request. Parakeet and Silero VAD are downloaded from the `k2-fsa/sherpa-onnx` `asr-models` GitHub release into `AGENT_STT_CACHE_DIR` and SHA-256 checked before installation; keep the directory on a persistent volume. `AGENT_STT_WARMUP=true` loads the selected engine at boot. Whisper continues to use the Hugging Face cache configured by `AGENT_STT_MODEL`.
 - Inference runs on the CPU, one request at a time (requests queue), so concurrent dictation uses at most one core-heavy job.
 - A recording with only silence may come back as filler text such as `you`; the client should ignore very short results from silent input.
+
+#### Live dictation sessions
+
+The gateway also supports incremental browser dictation with Parakeet v3 and Silero VAD. All routes require `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`. Audio is base64 little-endian PCM16, mono, 16 kHz. Live sessions are unavailable when `AGENT_STT_ENABLED=false`, `AGENT_STT_ENGINE=whisper`, or the Parakeet model cannot load.
+
+Start a session with `POST /v1/audio/dictation/sessions` and `{ "subject": "<user-id>", "sampleRate": 16000 }`. A successful response is `201 { "ok": true, "sessionId": "...", "engine": "parakeet", "maxSeconds": 120, "chunkMaxSeconds": 2 }`. The `subject` must be repeated on each later request.
+
+Send `POST /v1/audio/dictation/sessions/:sessionId/chunks` with `{ "subject": "<user-id>", "seq": 0, "audio": "<base64-pcm16>" }`. Sequence numbers start at 0, increment by one, and chunks can be at most 2 seconds. The response returns `partial` for the currently open phrase and `finals` for phrases closed by a pause. The provisional text is recalculated only after the open phrase grows by at least 0.4 seconds. Audio and transcript text are never written to logs.
+
+Finish with `POST /v1/audio/dictation/sessions/:sessionId/finish` and `{ "subject": "<user-id>" }`; the response contains any remaining `finals` and the complete `text`. Cancel with `POST /v1/audio/dictation/sessions/:sessionId/cancel` and the same subject body; it returns `{ "ok": true }` without transcription. Sessions expire after 30 seconds without an accepted chunk, allow at most 120 seconds of audio, and share the `AGENT_STT_MAX_SESSIONS` process limit (default 4). Full sessions return `503 TRANSCRIPTION_UNAVAILABLE`; overlong sessions return `413 AUDIO_TOO_LONG`; a missing, expired, or subject-mismatched session returns `404 DICTATION_SESSION_NOT_FOUND`.
 
 ## Running with Docker & Deployment
 

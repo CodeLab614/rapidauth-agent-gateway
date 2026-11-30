@@ -16,11 +16,14 @@ import { decryptApiKey } from '../crypto/keys';
 import { DEFAULT_STT_GOOGLE_MODEL, DEFAULT_STT_OPENAI_MODEL } from '../env';
 import { verifyProviderKey } from '../providers/verify-key';
 import { transcriptionRequestSchema, type TranscriptionSuccessResponse } from '../stt/contract';
+import type { ParakeetEngine } from '../stt/parakeet-engine';
+import { createDictationSessions } from '../stt/dictation-sessions';
 import type { cloudTranscribe, CloudModelDefaults } from '../stt/cloud-transcribe';
 import { dictate, DictationUnavailableError } from '../stt/dictate';
 import { decodePcm16Base64, MAX_AUDIO_BODY_BYTES } from '../stt/pcm';
 import { pcm16ToWav } from '../stt/wav';
 import type { Transcriber } from '../stt/transcriber';
+import { createDictationRouter } from './v1-audio-dictation';
 
 // Dependencies required to construct the versioned `/v1` router.
 export interface V1RoutesOptions {
@@ -35,6 +38,10 @@ export interface V1RoutesOptions {
   sttDefaults?: CloudModelDefaults;
   cloudTranscribe?: typeof cloudTranscribe;
   warn?: (message: string) => void;
+  sttEnabled?: boolean;
+  sttEngine?: 'parakeet' | 'whisper';
+  sttMaxSessions?: number;
+  parakeetEngine?: Pick<ParakeetEngine, 'createSegmenter' | 'transcribeSegment'>;
 }
 
 /**
@@ -47,6 +54,17 @@ export function createV1Router(options: V1RoutesOptions): Hono {
   const bearerAuth = createBearerAuthMiddleware(options.gatewayToken);
   const verifyKey = options.verifyKey ?? verifyProviderKey;
   const streamChat = options.streamChat ?? streamChatEvents;
+  const dictationSessions =
+    options.sttEnabled !== false &&
+    options.sttEngine !== 'whisper' &&
+    options.parakeetEngine !== undefined
+      ? createDictationSessions({
+          engine: options.parakeetEngine,
+          maxSessions: options.sttMaxSessions ?? 4,
+        })
+      : undefined;
+
+  v1.route('/audio/dictation', createDictationRouter(options.gatewayToken, dictationSessions));
 
   v1.get('/health', (c) => {
     const body: HealthResponse = {

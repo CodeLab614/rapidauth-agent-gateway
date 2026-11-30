@@ -8,6 +8,7 @@ import type { verifyProviderKey } from './providers/verify-key';
 import { createV1Router } from './routes/v1';
 import type { cloudTranscribe, CloudModelDefaults } from './stt/cloud-transcribe';
 import type { Transcriber } from './stt/transcriber';
+import type { ParakeetEngine } from './stt/parakeet-engine';
 
 // Configuration options required to initialize the gateway Hono application.
 export interface GatewayAppOptions {
@@ -22,6 +23,10 @@ export interface GatewayAppOptions {
   sttDefaults?: CloudModelDefaults;
   cloudTranscribe?: typeof cloudTranscribe;
   warn?: (message: string) => void;
+  sttEnabled?: boolean;
+  sttEngine?: 'parakeet' | 'whisper';
+  sttMaxSessions?: number;
+  parakeetEngine?: Pick<ParakeetEngine, 'createSegmenter' | 'transcribeSegment'>;
 }
 
 /**

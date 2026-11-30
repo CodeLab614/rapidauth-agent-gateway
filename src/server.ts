@@ -24,6 +24,10 @@ const app = createGatewayApp({
   privateKey,
   keyFingerprint,
   transcriber,
+  sttEnabled: env.sttEnabled,
+  sttEngine: env.sttEngine,
+  sttMaxSessions: env.sttMaxSessions,
+  parakeetEngine,
   sttDefaults: { openaiModel: env.sttOpenaiModel, googleModel: env.sttGoogleModel },
 });
 
