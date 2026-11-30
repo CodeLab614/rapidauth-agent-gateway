@@ -52,6 +52,11 @@ describe('parseGatewayEnv', () => {
       sttWarmup: false,
       sttOpenaiModel: DEFAULT_STT_OPENAI_MODEL,
       sttGoogleModel: DEFAULT_STT_GOOGLE_MODEL,
+      langfuseBaseUrl: undefined,
+      langfusePublicKey: undefined,
+      langfuseSecretKey: undefined,
+      langfuseEnvironment: undefined,
+      telemetryRecordContent: false,
     });
   });
 
@@ -218,5 +223,44 @@ describe('parseGatewayEnv', () => {
 
     expect(thrownMessage).toContain('AGENT_KEYS_PRIVATE_KEY must be a PEM-encoded private key');
     expect(thrownMessage).not.toContain('not-a-private-key');
+  });
+
+  it('parses complete Langfuse settings and defaults content recording off', () => {
+    const parsed = parseGatewayEnv({
+      AGENT_GATEWAY_TOKEN: VALID_TOKEN,
+      AGENT_KEYS_PRIVATE_KEY: VALID_PEM_MULTILINE,
+      LANGFUSE_BASE_URL: ' https://langfuse.example.test/ ',
+      LANGFUSE_PUBLIC_KEY: 'public-key',
+      LANGFUSE_SECRET_KEY: 'secret-key',
+      LANGFUSE_ENVIRONMENT: ' production ',
+    });
+
+    expect(parsed).toMatchObject({
+      langfuseBaseUrl: 'https://langfuse.example.test/',
+      langfusePublicKey: 'public-key',
+      langfuseSecretKey: 'secret-key',
+      langfuseEnvironment: 'production',
+      telemetryRecordContent: false,
+    });
+  });
+
+  it('validates Langfuse URL and telemetry content flag', () => {
+    for (const invalidUrl of ['localhost', 'not a url']) {
+      expect(() =>
+        parseGatewayEnv({
+          AGENT_GATEWAY_TOKEN: VALID_TOKEN,
+          AGENT_KEYS_PRIVATE_KEY: VALID_PEM_MULTILINE,
+          LANGFUSE_BASE_URL: invalidUrl,
+        }),
+      ).toThrow(/LANGFUSE_BASE_URL/);
+    }
+
+    expect(() =>
+      parseGatewayEnv({
+        AGENT_GATEWAY_TOKEN: VALID_TOKEN,
+        AGENT_KEYS_PRIVATE_KEY: VALID_PEM_MULTILINE,
+        AGENT_TELEMETRY_RECORD_CONTENT: 'sometimes',
+      }),
+    ).toThrow(/AGENT_TELEMETRY_RECORD_CONTENT/);
   });
 });

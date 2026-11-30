@@ -8,6 +8,7 @@ import {
   MAX_MODEL_ID_LENGTH,
   MAX_SYSTEM_PROMPT_LENGTH,
   chatMessageSchema,
+  chatFinishSseEventSchema,
   chatStreamRequestSchema,
   chatToolCallSchema,
   chatToolDefinitionSchema,
@@ -322,6 +323,37 @@ describe('chat contract', () => {
       expect(parsed.tools).toHaveLength(MAX_CHAT_TOOLS);
     });
 
+    it('accepts valid telemetry identifiers and rejects invalid ones', () => {
+      const base = {
+        provider: 'openai' as const,
+        encryptedKey: VALID_ENCRYPTED_KEY,
+        model: 'gpt-4.1',
+        messages: [{ role: 'user' as const, content: 'Hi' }],
+      };
+      const telemetry = {
+        turnId: '0123456789abcdef0123456789abcdef',
+        sessionId: 'conversation-123',
+        userId: 'a'.repeat(64),
+        pluginVersion: '0.8.0',
+        locale: 'es-MX',
+        round: 0,
+      };
+
+      expect(chatStreamRequestSchema.safeParse({ ...base, telemetry }).success).toBe(true);
+      expect(
+        chatStreamRequestSchema.safeParse({
+          ...base,
+          telemetry: { ...telemetry, turnId: 'not-a-trace-id' },
+        }).success,
+      ).toBe(false);
+      expect(
+        chatStreamRequestSchema.safeParse({
+          ...base,
+          telemetry: { ...telemetry, round: -1 },
+        }).success,
+      ).toBe(false);
+    });
+
     it('rejects duplicate tool names', () => {
       const result = chatStreamRequestSchema.safeParse({
         provider: 'openai',
@@ -413,6 +445,32 @@ describe('chat contract', () => {
         'finish',
         'error',
       ]);
+    });
+  });
+
+  describe('chatFinishSseEventSchema', () => {
+    it('accepts extended usage and timing values while preserving old finish payloads', () => {
+      expect(
+        chatFinishSseEventSchema.safeParse({
+          event: 'finish',
+          data: {
+            finishReason: 'stop',
+            usage: {
+              inputTokens: 10,
+              outputTokens: 5,
+              cachedInputTokens: 4,
+              reasoningTokens: 2,
+            },
+            timings: { firstTokenMs: 90, totalMs: 420 },
+          },
+        }).success,
+      ).toBe(true);
+      expect(
+        chatFinishSseEventSchema.safeParse({
+          event: 'finish',
+          data: { finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 5 } },
+        }).success,
+      ).toBe(true);
     });
   });
 });

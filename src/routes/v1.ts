@@ -4,7 +4,13 @@ import { bodyLimit } from 'hono/body-limit';
 
 import { createBearerAuthMiddleware } from '../auth/bearer';
 import { chatStreamRequestSchema } from '../chat/contract';
-import { createChatSseStream, streamChatEvents, type StreamChatFn } from '../chat/stream-chat';
+import {
+  streamChatEvents,
+  type StreamChatFn,
+  formatSseEvent,
+  classifyStreamError,
+} from '../chat/stream-chat';
+import { createChatSseStream } from '../chat/sse-stream';
 import {
   GATEWAY_VERSION,
   keyTestRequestSchema,
@@ -23,7 +29,9 @@ import { dictate, DictationUnavailableError } from '../stt/dictate';
 import { decodePcm16Base64, MAX_AUDIO_BODY_BYTES } from '../stt/pcm';
 import { pcm16ToWav } from '../stt/wav';
 import type { Transcriber } from '../stt/transcriber';
+import type { TelemetryService } from '../telemetry/telemetry';
 import { createDictationRouter } from './v1-audio-dictation';
+import { createTelemetryRouter } from './v1-telemetry';
 
 // Dependencies required to construct the versioned `/v1` router.
 export interface V1RoutesOptions {
@@ -42,6 +50,7 @@ export interface V1RoutesOptions {
   sttEngine?: 'parakeet' | 'whisper';
   sttMaxSessions?: number;
   parakeetEngine?: Pick<ParakeetEngine, 'createSegmenter' | 'transcribeSegment'>;
+  telemetryService?: TelemetryService;
 }
 
 /**
@@ -53,7 +62,9 @@ export function createV1Router(options: V1RoutesOptions): Hono {
   const v1 = new Hono();
   const bearerAuth = createBearerAuthMiddleware(options.gatewayToken);
   const verifyKey = options.verifyKey ?? verifyProviderKey;
-  const streamChat = options.streamChat ?? streamChatEvents;
+  const streamChat =
+    options.streamChat ??
+    ((params) => streamChatEvents(params, { telemetryService: options.telemetryService }));
   const dictationSessions =
     options.sttEnabled !== false &&
     options.sttEngine !== 'whisper' &&
@@ -61,10 +72,12 @@ export function createV1Router(options: V1RoutesOptions): Hono {
       ? createDictationSessions({
           engine: options.parakeetEngine,
           maxSessions: options.sttMaxSessions ?? 4,
+          telemetry: options.telemetryService,
         })
       : undefined;
 
   v1.route('/audio/dictation', createDictationRouter(options.gatewayToken, dictationSessions));
+  v1.route('/telemetry', createTelemetryRouter(options.gatewayToken, options.telemetryService));
 
   v1.get('/health', (c) => {
     const body: HealthResponse = {
@@ -175,10 +188,11 @@ export function createV1Router(options: V1RoutesOptions): Hono {
       system: parsed.data.system,
       messages: parsed.data.messages,
       tools: parsed.data.tools,
+      telemetry: parsed.data.telemetry,
       abortSignal: c.req.raw.signal,
     });
 
-    return new Response(createChatSseStream(events), {
+    return new Response(createChatSseStream(events, formatSseEvent, classifyStreamError), {
       status: 200,
       headers: {
         'Content-Type': 'text/event-stream; charset=utf-8',

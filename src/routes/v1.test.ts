@@ -448,6 +448,14 @@ describe('createV1Router', () => {
           system: 'Be helpful.',
           messages: [{ role: 'user', content: 'Show me 5 users' }],
           tools,
+          telemetry: {
+            turnId: '0123456789abcdef0123456789abcdef',
+            sessionId: 'conversation-1',
+            userId: 'a'.repeat(64),
+            pluginVersion: '0.8.0',
+            locale: 'en',
+            round: 1,
+          },
         }),
       });
 
@@ -474,6 +482,7 @@ describe('createV1Router', () => {
         messages: [{ role: 'user', content: 'Show me 5 users' }],
         tools,
       });
+      expect(passedParams?.telemetry?.turnId).toBe('0123456789abcdef0123456789abcdef');
       expect(passedParams?.abortSignal).toBeInstanceOf(AbortSignal);
     });
 

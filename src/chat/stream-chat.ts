@@ -1,7 +1,10 @@
 import { APICallError, streamText, type TextStreamPart, type ToolSet } from 'ai';
 
 import type { AgentProvider } from '../contract';
+import type { ChatTelemetry } from './contract';
+import type { TelemetryService } from '../telemetry/telemetry';
 import { isRecord } from '../providers/helpers';
+import { createChatStreamTelemetry } from './stream-chat-telemetry';
 import type {
   ChatFinishReason,
   ChatMessage,
@@ -35,6 +38,7 @@ export interface StreamChatParams {
   messages: readonly ChatMessage[];
   tools?: readonly ChatToolDefinition[];
   abortSignal?: AbortSignal;
+  telemetry?: ChatTelemetry;
 }
 
 // Minimal subset of the Vercel AI SDK `streamText` result consumed by the gateway.
@@ -50,6 +54,8 @@ export type StreamTextFn = (
 // Optional overrides accepted by `streamChatEvents`.
 export interface StreamChatOptions {
   streamTextFn?: StreamTextFn;
+  telemetryService?: TelemetryService;
+  now?: () => number;
 }
 
 // Injectable streaming chat handler signature accepted by the `/v1` router.
@@ -155,6 +161,29 @@ export async function* streamChatEvents(
   options?: StreamChatOptions,
 ): AsyncGenerator<ChatSseEvent, void, void> {
   const streamTextFn: StreamTextFn = options?.streamTextFn ?? streamText;
+  const now = options?.now ?? (() => performance.now());
+  const startedAt = now();
+  let firstTokenMs: number | undefined;
+  const chatTelemetry = createChatStreamTelemetry(
+    params.telemetry
+      ? {
+          telemetry: params.telemetry,
+          provider: params.provider,
+          model: params.model,
+          reasoningEffort: params.reasoningEffort,
+          input: { system: params.system, messages: params.messages, tools: params.tools },
+        }
+      : undefined,
+    options?.telemetryService,
+  );
+  const observation = chatTelemetry?.observation;
+  let observationFinished = false;
+  const finishObservation = (timings?: { firstTokenMs: number; totalMs: number }) => {
+    if (observation !== undefined && !observationFinished) {
+      observationFinished = true;
+      chatTelemetry?.finish(timings);
+    }
+  };
 
   try {
     const model = createProviderLanguageModel(params.provider, params.apiKey, params.model);
@@ -162,7 +191,7 @@ export async function* streamChatEvents(
     const tools = params.tools?.length ? buildSdkTools(params.tools) : undefined;
     const providerOptions = buildReasoningProviderOptions(params.provider, params.reasoningEffort);
 
-    const result = streamTextFn({
+    const requestOptions = {
       model,
       system: params.system,
       messages,
@@ -175,10 +204,22 @@ export async function* streamChatEvents(
           }
         : {}),
       abortSignal: params.abortSignal,
-    });
+      ...(chatTelemetry ? { telemetry: chatTelemetry.sdkTelemetry } : {}),
+    } satisfies Parameters<typeof streamText<ToolSet>>[0];
+    const result = observation
+      ? observation.run(() => streamTextFn(requestOptions))
+      : streamTextFn(requestOptions);
+    const iterator = result.fullStream[Symbol.asyncIterator]();
 
-    for await (const part of result.fullStream) {
+    while (true) {
+      const next = observation
+        ? await observation.run(() => iterator.next())
+        : await iterator.next();
+      if (next.done) break;
+      const part = next.value;
       if (part.type === 'text-delta') {
+        firstTokenMs ??= Math.max(0, now() - startedAt);
+        chatTelemetry?.recordTextDelta(part.text);
         yield {
           event: 'text-delta',
           data: { delta: part.text },
@@ -187,6 +228,12 @@ export async function* streamChatEvents(
       }
 
       if (part.type === 'tool-call') {
+        firstTokenMs ??= Math.max(0, now() - startedAt);
+        chatTelemetry?.recordToolCall({
+          toolCallId: part.toolCallId,
+          toolName: part.toolName,
+          input: isRecord(part.input) ? part.input : {},
+        });
         yield {
           event: 'tool-call',
           data: {
@@ -199,6 +246,12 @@ export async function* streamChatEvents(
       }
 
       if (part.type === 'finish') {
+        const totalMs = Math.max(0, now() - startedAt);
+        const totalUsage = part.totalUsage;
+        const cachedInputTokens = totalUsage?.inputTokenDetails.cacheReadTokens;
+        const reasoningTokens = totalUsage?.outputTokenDetails.reasoningTokens;
+        firstTokenMs ??= totalMs;
+        finishObservation({ firstTokenMs, totalMs });
         yield {
           event: 'finish',
           data: {
@@ -206,13 +259,18 @@ export async function* streamChatEvents(
             usage: {
               inputTokens: part.totalUsage?.inputTokens ?? 0,
               outputTokens: part.totalUsage?.outputTokens ?? 0,
+              ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+              ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
             },
+            timings: { firstTokenMs, totalMs },
           },
         };
         continue;
       }
 
       if (part.type === 'error') {
+        const totalMs = Math.max(0, now() - startedAt);
+        finishObservation({ firstTokenMs: firstTokenMs ?? totalMs, totalMs });
         yield {
           event: 'error',
           data: classifyStreamError(part.error),
@@ -221,49 +279,14 @@ export async function* streamChatEvents(
       }
     }
   } catch (error) {
+    const totalMs = Math.max(0, now() - startedAt);
+    finishObservation({ firstTokenMs: firstTokenMs ?? totalMs, totalMs });
     yield {
       event: 'error',
       data: classifyStreamError(error),
     };
+  } finally {
+    const totalMs = Math.max(0, now() - startedAt);
+    finishObservation({ firstTokenMs: firstTokenMs ?? totalMs, totalMs });
   }
-}
-
-/**
- * Encodes an async stream of gateway chat SSE events into a UTF-8 `ReadableStream`
- * with clean cancellation when the downstream HTTP client disconnects.
- */
-export function createChatSseStream(
-  events: AsyncIterable<ChatSseEvent>,
-): ReadableStream<Uint8Array> {
-  const encoder = new TextEncoder();
-  const iterator = events[Symbol.asyncIterator]();
-
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const next = await iterator.next();
-        if (next.done) {
-          controller.close();
-          return;
-        }
-
-        controller.enqueue(encoder.encode(formatSseEvent(next.value)));
-      } catch (error) {
-        controller.enqueue(
-          encoder.encode(
-            formatSseEvent({
-              event: 'error',
-              data: classifyStreamError(error),
-            }),
-          ),
-        );
-        controller.close();
-      }
-    },
-    async cancel() {
-      if (typeof iterator.return === 'function') {
-        await iterator.return();
-      }
-    },
-  });
 }

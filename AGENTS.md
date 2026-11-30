@@ -48,7 +48,7 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
 
 - `GET /v1/health`
   - Public (no Bearer token required).
-  - Response `200`: `{ ok: true, version: "0.4.0", keyFingerprint }`
+  - Response `200`: `{ ok: true, version: "0.5.0", keyFingerprint }`
 - `POST /v1/keys/test`
   - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
   - Request body: `{ provider, encryptedKey }` (`encryptedKey` is a base64-encoded RSA-OAEP ciphertext)
@@ -56,7 +56,7 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
   - Error: `{ ok: false, code, message }`
 - `POST /v1/chat/stream`
   - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
-  - Request body: `{ provider, encryptedKey, model, system?, messages, tools? }`
+  - Request body: `{ provider, encryptedKey, model, system?, messages, tools?, telemetry? }`
     - `provider`: one of `anthropic`, `openai`, `google`, `openrouter`
     - `encryptedKey`: base64-encoded RSA-OAEP (SHA-256) ciphertext (max `4096` chars)
     - `model`: trimmed non-empty provider model ID (max `200` chars)
@@ -66,6 +66,7 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
       - `{ role: "assistant", content, toolCalls?: [{ toolCallId, toolName, input }] }` (must have non-empty `content` or at least one tool call)
       - `{ role: "tool", toolCallId, toolName, result }`
     - `tools` (optional): up to `64` uniquely named definitions `{ name, description, inputSchema }` (`name` matches `^[a-zA-Z0-9._-]+$`, max `128` chars; `description` max `2000` chars)
+    - `telemetry` (optional): `{ turnId, sessionId, userId, pluginVersion, locale, round }`; `turnId` is 32 lowercase hex characters, `userId` is a lowercase SHA-256 hex digest, and `round` is a non-negative integer. Without it, the request creates no Langfuse trace.
   - Pre-stream JSON errors (before SSE headers are sent):
     - `400` `INVALID_REQUEST` (malformed JSON or failed schema validation)
     - `401` `UNAUTHORIZED` (missing, malformed, or invalid Bearer token)
@@ -74,8 +75,16 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
   - SSE event types (`event: <type>\ndata: <json>\n\n`):
     - `text-delta`: `{ delta }`
     - `tool-call`: `{ toolCallId, toolName, input }`
-    - `finish`: `{ finishReason: "stop" | "tool-calls" | "length" | "other", usage: { inputTokens, outputTokens } }`
+    - `finish`: `{ finishReason: "stop" | "tool-calls" | "length" | "other", usage: { inputTokens, outputTokens, cachedInputTokens?, reasoningTokens? }, timings?: { firstTokenMs, totalMs } }`
     - `error`: `{ code: "INVALID_KEY" | "PROVIDER_UNAVAILABLE", message }` (emitted mid-stream without exposing raw provider errors or secrets)
+- `POST /v1/telemetry/events`
+  - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>` and a Zod-validated JSON body `{ turnId, sessionId, userId, events }`; `turnId` is 32 lowercase hex characters, `userId` is a lowercase SHA-256 hex digest, and the batch has at most 50 events.
+  - `tool` events contain `{ type, toolCallId, actionName, startedAt, durationMs, outcome }`; `confirmation` events contain `{ type, toolCallId, actionName, outcome, decidedAt }`; `turn` events contain `{ type, totalMs, rounds, toolCalls, aborted, errorCode? }`.
+  - Tool and confirmation events become named observations (`tool:<actionName>` and `confirmation:<actionName>`) on trace `turnId`. The `turn` event updates the trace summary metadata. Tool inputs and outputs are always excluded from these events, even when `AGENT_TELEMETRY_RECORD_CONTENT=true`.
+  - Success: `202 { ok: true }`, including when Langfuse is disabled. Malformed JSON or failed validation returns `400 INVALID_REQUEST`.
+- `POST /v1/telemetry/scores`
+  - Requires Bearer authentication and accepts `{ turnId, sessionId, userId, name: "user-feedback", value: 1 | -1, comment? }`; `comment` is at most 500 characters.
+  - Creates a numeric Langfuse score attached to trace `turnId`. Success is `202 { ok: true }`, including when Langfuse is disabled; malformed JSON or failed validation returns `400 INVALID_REQUEST`.
 
 - `POST /v1/audio/transcriptions`
   - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
@@ -90,7 +99,8 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
   - Start accepts `{ subject, sampleRate: 16000 }` and returns `201` with a session id, `engine: "parakeet"`, `maxSeconds: 120`, and `chunkMaxSeconds: 2`. It returns `503 TRANSCRIPTION_UNAVAILABLE` when STT is off, Whisper is selected, the model cannot load, or the session limit is full.
   - Chunks accept `{ subject, seq, audio }`, where audio is base64 PCM16 little-endian mono at 16 kHz, each chunk is at most 2 seconds, and `seq` starts at 0 and increments by one. Success returns `{ ok: true, seq, partial, finals }`; malformed or out-of-order chunks return `400 INVALID_REQUEST`, unknown/expired/wrong-subject sessions return `404 DICTATION_SESSION_NOT_FOUND`, and session audio over 120 seconds returns `413 AUDIO_TOO_LONG`.
   - Finish accepts `{ subject }` and returns `{ ok: true, finals, text }`, joining the full transcript with spaces; an unknown, expired, or mismatched session returns `404 DICTATION_SESSION_NOT_FOUND`. Cancel accepts `{ subject }` and returns `{ ok: true }`, including when no matching session exists.
-  - Sessions expire 30 seconds after their last accepted chunk. `AGENT_STT_MAX_SESSIONS` (1–32, default 4) limits in-memory sessions. Decodes share the Parakeet engine queue; a provisional phrase is recalculated after it grows by at least 0.4 seconds. Audio and transcript text are never logged.
+  - Sessions expire 30 seconds after their last accepted chunk. `AGENT_STT_MAX_SESSIONS` (1–32, default 4) limits in-memory sessions. Decodes share the Parakeet engine queue; a provisional phrase is recalculated after it grows by at least 0.4 seconds. When Langfuse is enabled, each session has a `dictation-session` trace with SHA-256 `userId`, audio duration, chunk count, provisional-text latency average and maximum, phrase count, and `finished`, `cancelled`, or `expired` result. Audio is never stored; transcript text is recorded only when `AGENT_TELEMETRY_RECORD_CONTENT=true`.
+  - Langfuse is enabled only when `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, and `LANGFUSE_SECRET_KEY` are all configured. `LANGFUSE_ENVIRONMENT` optionally labels the environment. `AGENT_TELEMETRY_RECORD_CONTENT` defaults to `false`; when enabled, chat prompts, responses and tool call content may be stored, but tool execution and confirmation events remain metadata-only.
 
 ## Code & Repository Rules
 
