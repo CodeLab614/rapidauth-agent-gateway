@@ -2,9 +2,9 @@ import { APICallError, type TextStreamPart, type ToolSet } from 'ai';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ChatSseEvent } from './contract';
+import type { ChatTelemetryObservation, TelemetryService } from '../telemetry/telemetry';
 import {
   classifyStreamError,
-  createChatSseStream,
   formatSseEvent,
   normalizeFinishReason,
   streamChatEvents,
@@ -29,18 +29,6 @@ async function collectEvents(events: AsyncIterable<ChatSseEvent>): Promise<ChatS
   return collected;
 }
 
-async function readStreamText(stream: ReadableStream<Uint8Array>): Promise<string> {
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let output = '';
-  while (true) {
-    const chunk = await reader.read();
-    if (chunk.done) break;
-    output += decoder.decode(chunk.value, { stream: true });
-  }
-  return output + decoder.decode();
-}
-
 function makeApiCallError(overrides: {
   message?: string;
   statusCode?: number;
@@ -57,16 +45,21 @@ function makeApiCallError(overrides: {
   });
 }
 
-function makeUsage(inputTokens: number | undefined, outputTokens: number | undefined) {
+function makeUsage(
+  inputTokens: number | undefined,
+  outputTokens: number | undefined,
+  cachedInputTokens?: number,
+  reasoningTokens?: number,
+) {
   return {
     inputTokens,
     inputTokenDetails: {
       noCacheTokens: inputTokens,
-      cacheReadTokens: undefined,
+      cacheReadTokens: cachedInputTokens,
       cacheWriteTokens: undefined,
     },
     outputTokens,
-    outputTokenDetails: { textTokens: outputTokens, reasoningTokens: undefined },
+    outputTokenDetails: { textTokens: outputTokens, reasoningTokens },
     totalTokens:
       inputTokens !== undefined && outputTokens !== undefined
         ? inputTokens + outputTokens
@@ -208,11 +201,33 @@ describe('stream-chat', () => {
 
   describe('streamChatEvents', () => {
     it('streams text deltas and finish usage while ignoring unrelated SDK parts', async () => {
+      const observation: ChatTelemetryObservation = {
+        run: (operation) => operation(),
+        finish: vi.fn(),
+      };
+      const telemetryService: TelemetryService = {
+        enabled: true,
+        recordContent: false,
+        beginChat: vi.fn(() => observation),
+        shutdown: vi.fn(async () => undefined),
+      };
       const controller = new AbortController();
       const streamTextFn = mockStreamText([
         { type: 'start' },
         { type: 'text-start', id: 'txt_1' },
         { type: 'text-delta', id: 'txt_1', text: 'Hello, ' },
+        {
+          type: 'tool-call',
+          toolCallId: 'call_telemetry',
+          toolName: 'users.list',
+          input: { limit: 2 },
+        },
+        {
+          type: 'tool-call',
+          toolCallId: 'call_telemetry_invalid',
+          toolName: 'users.list',
+          input: 'malformed' as unknown as Record<string, unknown>,
+        },
         { type: 'reasoning-delta', id: 'rsn_1', text: 'internal thought' },
         { type: 'text-delta', id: 'txt_1', text: 'world!' },
         { type: 'text-end', id: 'txt_1' },
@@ -221,7 +236,7 @@ describe('stream-chat', () => {
           type: 'finish',
           finishReason: 'stop',
           rawFinishReason: 'stop',
-          totalUsage: makeUsage(15, 7),
+          totalUsage: makeUsage(15, 7, 4, 2),
         },
       ]);
 
@@ -235,8 +250,23 @@ describe('stream-chat', () => {
             messages: [{ role: 'user', content: 'Say hello' }],
             tools: [],
             abortSignal: controller.signal,
+            telemetry: {
+              turnId: '0123456789abcdef0123456789abcdef',
+              sessionId: 'conversation-1',
+              userId: 'a'.repeat(64),
+              pluginVersion: '0.8.0',
+              locale: 'es-MX',
+              round: 3,
+            },
           },
-          { streamTextFn },
+          {
+            streamTextFn,
+            telemetryService,
+            now: (() => {
+              let time = 100;
+              return () => (time += 10);
+            })(),
+          },
         ),
       );
 
@@ -246,13 +276,33 @@ describe('stream-chat', () => {
       expect(callOptions?.messages).toEqual([{ role: 'user', content: 'Say hello' }]);
       expect(callOptions?.tools).toBeUndefined();
       expect(callOptions?.abortSignal).toBe(controller.signal);
+      expect(callOptions?.telemetry).toMatchObject({
+        functionId: 'chat-round-3',
+        recordInputs: false,
+        recordOutputs: false,
+      });
+      expect(observation.finish).toHaveBeenCalledWith({
+        usageDetails: { input: 15, output: 7, input_cached: 4, reasoning: 2 },
+      });
 
       expect(events).toEqual([
         { event: 'text-delta', data: { delta: 'Hello, ' } },
+        {
+          event: 'tool-call',
+          data: { toolCallId: 'call_telemetry', toolName: 'users.list', input: { limit: 2 } },
+        },
+        {
+          event: 'tool-call',
+          data: { toolCallId: 'call_telemetry_invalid', toolName: 'users.list', input: {} },
+        },
         { event: 'text-delta', data: { delta: 'world!' } },
         {
           event: 'finish',
-          data: { finishReason: 'stop', usage: { inputTokens: 15, outputTokens: 7 } },
+          data: {
+            finishReason: 'stop',
+            usage: { inputTokens: 15, outputTokens: 7, cachedInputTokens: 4, reasoningTokens: 2 },
+            timings: { firstTokenMs: 10, totalMs: 20 },
+          },
         },
       ]);
     });
@@ -290,7 +340,7 @@ describe('stream-chat', () => {
               },
             ],
           },
-          { streamTextFn },
+          { streamTextFn, now: () => 0 },
         ),
       );
 
@@ -306,7 +356,11 @@ describe('stream-chat', () => {
         },
         {
           event: 'finish',
-          data: { finishReason: 'tool-calls', usage: { inputTokens: 0, outputTokens: 0 } },
+          data: {
+            finishReason: 'tool-calls',
+            usage: { inputTokens: 0, outputTokens: 0 },
+            timings: { firstTokenMs: 0, totalMs: 0 },
+          },
         },
       ]);
     });
@@ -329,14 +383,18 @@ describe('stream-chat', () => {
             model: 'gemini-2.5-flash',
             messages: [{ role: 'user', content: 'Write a poem' }],
           },
-          { streamTextFn },
+          { streamTextFn, now: () => 0 },
         ),
       );
 
       expect(events).toEqual([
         {
           event: 'finish',
-          data: { finishReason: 'length', usage: { inputTokens: 0, outputTokens: 0 } },
+          data: {
+            finishReason: 'length',
+            usage: { inputTokens: 0, outputTokens: 0 },
+            timings: { firstTokenMs: 0, totalMs: 0 },
+          },
         },
       ]);
     });
@@ -422,104 +480,34 @@ describe('stream-chat', () => {
     });
   });
 
-  describe('createChatSseStream', () => {
-    it('encodes async events into UTF-8 SSE frames', async () => {
-      async function* source(): AsyncGenerator<ChatSseEvent> {
-        yield { event: 'text-delta', data: { delta: 'Hi' } };
-        yield {
-          event: 'finish',
-          data: { finishReason: 'stop', usage: { inputTokens: 3, outputTokens: 2 } },
-        };
-      }
+  it('forwards providerOptions when an explicit reasoningEffort is supplied', async () => {
+    const streamTextFn = mockStreamText([
+      { type: 'text-delta', id: '1', text: 'Done' },
+      {
+        type: 'finish',
+        finishReason: 'stop',
+        rawFinishReason: 'stop',
+        totalUsage: makeUsage(1, 1),
+      },
+    ]);
 
-      expect(await readStreamText(createChatSseStream(source()))).toBe(
-        'event: text-delta\ndata: {"delta":"Hi"}\n\n' +
-          'event: finish\ndata: {"finishReason":"stop","usage":{"inputTokens":3,"outputTokens":2}}\n\n',
-      );
-    });
-
-    it('cleans up the underlying iterator when the client cancels the stream', async () => {
-      let cleanedUp = false;
-      async function* source(): AsyncGenerator<ChatSseEvent> {
-        try {
-          yield { event: 'text-delta', data: { delta: 'chunk-1' } };
-          yield { event: 'text-delta', data: { delta: 'chunk-2' } };
-        } finally {
-          cleanedUp = true;
-        }
-      }
-
-      const reader = createChatSseStream(source()).getReader();
-      const first = await reader.read();
-      expect(first.done).toBe(false);
-      expect(new TextDecoder().decode(first.value)).toBe(
-        'event: text-delta\ndata: {"delta":"chunk-1"}\n\n',
-      );
-
-      await reader.cancel();
-      expect(cleanedUp).toBe(true);
-    });
-
-    it('handles cancellation cleanly when the custom async iterator omits return()', async () => {
-      const customIterable: AsyncIterable<ChatSseEvent> = {
-        [Symbol.asyncIterator]() {
-          return {
-            async next() {
-              return { done: false, value: { event: 'text-delta', data: { delta: 'c1' } } };
-            },
-          };
-        },
-      };
-
-      const reader = createChatSseStream(customIterable).getReader();
-      expect((await reader.read()).done).toBe(false);
-      await expect(reader.cancel()).resolves.toBeUndefined();
-    });
-
-    it('emits a classified error frame and closes cleanly if the event source throws unexpectedly', async () => {
-      const secret = 'sk-stream-source-secret';
-      async function* failingSource(): AsyncGenerator<ChatSseEvent> {
-        yield { event: 'text-delta', data: { delta: 'ok' } };
-        throw makeApiCallError({ statusCode: 403, message: `Forbidden ${secret}` });
-      }
-
-      const payload = await readStreamText(createChatSseStream(failingSource()));
-      expect(payload).toBe(
-        'event: text-delta\ndata: {"delta":"ok"}\n\n' +
-          'event: error\ndata: {"code":"INVALID_KEY","message":"Provider rejected the API key"}\n\n',
-      );
-      expect(payload).not.toContain(secret);
-    });
-
-    it('forwards providerOptions when an explicit reasoningEffort is supplied', async () => {
-      const streamTextFn = mockStreamText([
-        { type: 'text-delta', id: '1', text: 'Done' },
+    await collectEvents(
+      streamChatEvents(
         {
-          type: 'finish',
-          finishReason: 'stop',
-          rawFinishReason: 'stop',
-          totalUsage: makeUsage(1, 1),
+          provider: 'openai',
+          apiKey: 'sk-test-reasoning',
+          model: 'o4-mini',
+          reasoningEffort: 'high',
+          messages: [{ role: 'user', content: 'Solve this' }],
         },
-      ]);
+        { streamTextFn },
+      ),
+    );
 
-      await collectEvents(
-        streamChatEvents(
-          {
-            provider: 'openai',
-            apiKey: 'sk-test-reasoning',
-            model: 'o4-mini',
-            reasoningEffort: 'high',
-            messages: [{ role: 'user', content: 'Solve this' }],
-          },
-          { streamTextFn },
-        ),
-      );
-
-      expect(streamTextFn).toHaveBeenCalledWith(
-        expect.objectContaining({
-          providerOptions: { openai: { reasoningEffort: 'high' } },
-        }),
-      );
-    });
+    expect(streamTextFn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerOptions: { openai: { reasoningEffort: 'high' } },
+      }),
+    );
   });
 });

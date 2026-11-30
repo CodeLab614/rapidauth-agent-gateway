@@ -46,6 +46,11 @@ export interface GatewayEnv {
   sttWarmup: boolean;
   sttOpenaiModel: string;
   sttGoogleModel: string;
+  langfuseBaseUrl?: string;
+  langfusePublicKey?: string;
+  langfuseSecretKey?: string;
+  langfuseEnvironment?: string;
+  telemetryRecordContent: boolean;
 }
 
 /**
@@ -164,6 +169,24 @@ const gatewayEnvSchema = z.object({
   AGENT_STT_WARMUP: booleanFlagSchema('AGENT_STT_WARMUP', false),
   AGENT_STT_OPENAI_MODEL: stringWithDefaultSchema(DEFAULT_STT_OPENAI_MODEL),
   AGENT_STT_GOOGLE_MODEL: stringWithDefaultSchema(DEFAULT_STT_GOOGLE_MODEL),
+  LANGFUSE_BASE_URL: z
+    .string()
+    .optional()
+    .transform((value) => value?.trim() || undefined)
+    .pipe(z.url({ error: 'LANGFUSE_BASE_URL must be a valid URL' }).optional()),
+  LANGFUSE_PUBLIC_KEY: z
+    .string()
+    .optional()
+    .transform((value) => value?.trim() || undefined),
+  LANGFUSE_SECRET_KEY: z
+    .string()
+    .optional()
+    .transform((value) => value?.trim() || undefined),
+  LANGFUSE_ENVIRONMENT: z
+    .string()
+    .optional()
+    .transform((value) => value?.trim() || undefined),
+  AGENT_TELEMETRY_RECORD_CONTENT: booleanFlagSchema('AGENT_TELEMETRY_RECORD_CONTENT', false),
 });
 
 /**
@@ -183,6 +206,11 @@ export function parseGatewayEnv(env: Record<string, string | undefined>): Gatewa
     AGENT_STT_WARMUP: env.AGENT_STT_WARMUP,
     AGENT_STT_OPENAI_MODEL: env.AGENT_STT_OPENAI_MODEL,
     AGENT_STT_GOOGLE_MODEL: env.AGENT_STT_GOOGLE_MODEL,
+    LANGFUSE_BASE_URL: env.LANGFUSE_BASE_URL,
+    LANGFUSE_PUBLIC_KEY: env.LANGFUSE_PUBLIC_KEY,
+    LANGFUSE_SECRET_KEY: env.LANGFUSE_SECRET_KEY,
+    LANGFUSE_ENVIRONMENT: env.LANGFUSE_ENVIRONMENT,
+    AGENT_TELEMETRY_RECORD_CONTENT: env.AGENT_TELEMETRY_RECORD_CONTENT,
   });
 
   if (!result.success) {
@@ -202,5 +230,10 @@ export function parseGatewayEnv(env: Record<string, string | undefined>): Gatewa
     sttWarmup: result.data.AGENT_STT_WARMUP,
     sttOpenaiModel: result.data.AGENT_STT_OPENAI_MODEL,
     sttGoogleModel: result.data.AGENT_STT_GOOGLE_MODEL,
+    langfuseBaseUrl: result.data.LANGFUSE_BASE_URL,
+    langfusePublicKey: result.data.LANGFUSE_PUBLIC_KEY,
+    langfuseSecretKey: result.data.LANGFUSE_SECRET_KEY,
+    langfuseEnvironment: result.data.LANGFUSE_ENVIRONMENT,
+    telemetryRecordContent: result.data.AGENT_TELEMETRY_RECORD_CONTENT,
   };
 }

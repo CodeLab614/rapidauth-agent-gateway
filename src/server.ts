@@ -3,6 +3,7 @@ import { serve } from '@hono/node-server';
 import { createGatewayApp } from './app';
 import { loadPrivateKey } from './crypto/keys';
 import { parseGatewayEnv } from './env';
+import { createTelemetryService, registerTelemetryShutdown } from './telemetry/telemetry';
 import { createParakeetEngine } from './stt/parakeet-engine';
 import { createWhisperTranscriber } from './stt/create-whisper-transcriber';
 
@@ -19,6 +20,7 @@ const transcriber = !env.sttEnabled
   ? undefined
   : (parakeetEngine?.transcriber ??
     createWhisperTranscriber({ model: env.sttModel, cacheDir: env.sttCacheDir }));
+const telemetryService = createTelemetryService(env);
 const app = createGatewayApp({
   gatewayToken: env.gatewayToken,
   privateKey,
@@ -29,6 +31,7 @@ const app = createGatewayApp({
   sttMaxSessions: env.sttMaxSessions,
   parakeetEngine,
   sttDefaults: { openaiModel: env.sttOpenaiModel, googleModel: env.sttGoogleModel },
+  telemetryService,
 });
 
 if (transcriber !== undefined && env.sttWarmup) {
@@ -36,7 +39,8 @@ if (transcriber !== undefined && env.sttWarmup) {
   (parakeetEngine?.warmup() ?? transcriber.warmup()).catch(() => undefined);
 }
 
-serve({
+const server = serve({
   fetch: app.fetch,
   port: env.port,
 });
+registerTelemetryShutdown(telemetryService, server);

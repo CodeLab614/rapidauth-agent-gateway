@@ -100,6 +100,19 @@ export const reasoningEffortSchema = z.enum(REASONING_EFFORTS);
 // Unified reasoning effort level requested by the caller.
 export type ReasoningEffort = z.infer<typeof reasoningEffortSchema>;
 
+// Zod schema for telemetry correlation metadata attached to a chat turn.
+export const chatTelemetrySchema = z.object({
+  turnId: z.string().regex(/^[0-9a-f]{32}$/),
+  sessionId: z.string().min(1),
+  userId: z.string().regex(/^[0-9a-f]{64}$/),
+  pluginVersion: z.string().min(1),
+  locale: z.string().min(1),
+  round: z.number().int().nonnegative(),
+});
+
+// Validated telemetry metadata for a single chat turn.
+export type ChatTelemetry = z.infer<typeof chatTelemetrySchema>;
+
 // Zod schema for POST /v1/chat/stream request payloads.
 export const chatStreamRequestSchema = z.object({
   provider: agentProviderSchema,
@@ -115,6 +128,7 @@ export const chatStreamRequestSchema = z.object({
       message: 'Tool names must be unique',
     })
     .optional(),
+  telemetry: chatTelemetrySchema.optional(),
 });
 
 // Validated POST /v1/chat/stream request payload.
@@ -127,7 +141,33 @@ export type ChatFinishReason = 'stop' | 'tool-calls' | 'length' | 'other';
 export interface ChatUsage {
   inputTokens: number;
   outputTokens: number;
+  cachedInputTokens?: number;
+  reasoningTokens?: number;
 }
+
+// Zod schema for optional token details included in finish events.
+const chatUsageSchema = z.object({
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  cachedInputTokens: z.number().int().nonnegative().optional(),
+  reasoningTokens: z.number().int().nonnegative().optional(),
+});
+
+// Zod schema for timing details included in finish events.
+const chatTimingsSchema = z.object({
+  firstTokenMs: z.number().nonnegative(),
+  totalMs: z.number().nonnegative(),
+});
+
+// Zod schema for the normalized SSE finish event payload.
+export const chatFinishSseEventSchema = z.object({
+  event: z.literal('finish'),
+  data: z.object({
+    finishReason: z.enum(['stop', 'tool-calls', 'length', 'other']),
+    usage: chatUsageSchema,
+    timings: chatTimingsSchema.optional(),
+  }),
+});
 
 // Closed error codes emitted in the SSE `error` event once streaming has started.
 export type ChatStreamErrorCode = 'INVALID_KEY' | 'PROVIDER_UNAVAILABLE';
@@ -156,6 +196,10 @@ export interface ChatFinishSseEvent {
   data: {
     finishReason: ChatFinishReason;
     usage: ChatUsage;
+    timings?: {
+      firstTokenMs: number;
+      totalMs: number;
+    };
   };
 }
 
