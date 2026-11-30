@@ -40,6 +40,7 @@ Every error response uses `{ ok: false, code, message }` with one of the followi
 - `PROVIDER_UNAVAILABLE`
 - `AUDIO_TOO_LONG`
 - `TRANSCRIPTION_UNAVAILABLE`
+- `DICTATION_SESSION_NOT_FOUND`
 
 Stack traces, internal errors, and secrets must never be exposed in error responses.
 
@@ -47,7 +48,7 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
 
 - `GET /v1/health`
   - Public (no Bearer token required).
-  - Response `200`: `{ ok: true, version: "0.2.0", keyFingerprint }`
+  - Response `200`: `{ ok: true, version: "0.4.0", keyFingerprint }`
 - `POST /v1/keys/test`
   - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
   - Request body: `{ provider, encryptedKey }` (`encryptedKey` is a base64-encoded RSA-OAEP ciphertext)
@@ -82,7 +83,14 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
   - When `language` is omitted the gateway detects `en` or `es` (one decoder pass over the first 30 s); when provided it is forced.
   - With a provider the user's own key transcribes; on any failure (or decrypt error) the gateway falls back to local Whisper, and answers `503` only if local STT is disabled too.
   - Success `200`: `{ ok: true, text, language?, engine: "openai" | "google" | "openrouter" | "local" }`. Errors: `400` `INVALID_REQUEST`, `401` `UNAUTHORIZED`, `413` `AUDIO_TOO_LONG`, `503` `TRANSCRIPTION_UNAVAILABLE`.
-  - Runs a local Whisper model (`@huggingface/transformers`) configured by `AGENT_STT_ENABLED`, `AGENT_STT_MODEL`, `AGENT_STT_CACHE_DIR`, `AGENT_STT_WARMUP`, `AGENT_STT_OPENAI_MODEL`, `AGENT_STT_GOOGLE_MODEL`.
+  - Runs local Parakeet TDT 0.6B v3 int8 with Silero VAD through `sherpa-onnx-node` by default; `AGENT_STT_ENGINE=whisper` selects the existing Whisper model (`@huggingface/transformers`).
+  - `AGENT_STT_CACHE_DIR` stores local models, `AGENT_STT_WARMUP` loads the selected engine at startup, and `AGENT_STT_MAX_SESSIONS` limits live dictation sessions to an integer from 1 to 32 (default 4).
+  - Download URLs and SHA-256 checksums for Parakeet and Silero are pinned in `src/stt/parakeet-models.ts`; installs use temporary files and atomic rename.
+- Live dictation uses Bearer-protected `POST /v1/audio/dictation/sessions`, `/sessions/:sessionId/chunks`, `/sessions/:sessionId/finish`, and `/sessions/:sessionId/cancel` routes.
+  - Start accepts `{ subject, sampleRate: 16000 }` and returns `201` with a session id, `engine: "parakeet"`, `maxSeconds: 120`, and `chunkMaxSeconds: 2`. It returns `503 TRANSCRIPTION_UNAVAILABLE` when STT is off, Whisper is selected, the model cannot load, or the session limit is full.
+  - Chunks accept `{ subject, seq, audio }`, where audio is base64 PCM16 little-endian mono at 16 kHz, each chunk is at most 2 seconds, and `seq` starts at 0 and increments by one. Success returns `{ ok: true, seq, partial, finals }`; malformed or out-of-order chunks return `400 INVALID_REQUEST`, unknown/expired/wrong-subject sessions return `404 DICTATION_SESSION_NOT_FOUND`, and session audio over 120 seconds returns `413 AUDIO_TOO_LONG`.
+  - Finish accepts `{ subject }` and returns `{ ok: true, finals, text }`, joining the full transcript with spaces; an unknown, expired, or mismatched session returns `404 DICTATION_SESSION_NOT_FOUND`. Cancel accepts `{ subject }` and returns `{ ok: true }`, including when no matching session exists.
+  - Sessions expire 30 seconds after their last accepted chunk. `AGENT_STT_MAX_SESSIONS` (1–32, default 4) limits in-memory sessions. Decodes share the Parakeet engine queue; a provisional phrase is recalculated after it grows by at least 0.4 seconds. Audio and transcript text are never logged.
 
 ## Code & Repository Rules
 

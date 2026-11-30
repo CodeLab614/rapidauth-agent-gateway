@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_GATEWAY_PORT,
   DEFAULT_STT_CACHE_DIR,
+  DEFAULT_STT_MAX_SESSIONS,
+  DEFAULT_STT_ENGINE,
   DEFAULT_STT_GOOGLE_MODEL,
   DEFAULT_STT_MODEL,
   DEFAULT_STT_OPENAI_MODEL,
@@ -44,6 +46,8 @@ describe('parseGatewayEnv', () => {
       privateKeyPem: VALID_PEM_MULTILINE,
       sttEnabled: true,
       sttModel: DEFAULT_STT_MODEL,
+      sttEngine: DEFAULT_STT_ENGINE,
+      sttMaxSessions: DEFAULT_STT_MAX_SESSIONS,
       sttCacheDir: DEFAULT_STT_CACHE_DIR,
       sttWarmup: false,
       sttOpenaiModel: DEFAULT_STT_OPENAI_MODEL,
@@ -61,6 +65,8 @@ describe('parseGatewayEnv', () => {
       AGENT_STT_WARMUP: 'true',
       AGENT_STT_OPENAI_MODEL: 'whisper-1',
       AGENT_STT_GOOGLE_MODEL: 'gemini-2.5-pro',
+      AGENT_STT_ENGINE: 'whisper',
+      AGENT_STT_MAX_SESSIONS: '8',
     });
 
     expect(parsed).toMatchObject({
@@ -70,7 +76,41 @@ describe('parseGatewayEnv', () => {
       sttWarmup: true,
       sttOpenaiModel: 'whisper-1',
       sttGoogleModel: 'gemini-2.5-pro',
+      sttEngine: 'whisper',
+      sttMaxSessions: 8,
     });
+  });
+
+  it('defaults to Parakeet and four live dictation sessions', () => {
+    const parsed = parseGatewayEnv({
+      AGENT_GATEWAY_TOKEN: VALID_TOKEN,
+      AGENT_KEYS_PRIVATE_KEY: VALID_PEM_MULTILINE,
+    });
+
+    expect(parsed.sttEngine).toBe(DEFAULT_STT_ENGINE);
+    expect(parsed.sttMaxSessions).toBe(DEFAULT_STT_MAX_SESSIONS);
+  });
+
+  it('rejects unsupported STT engines and invalid session limits', () => {
+    for (const invalidEngine of ['whisper-small', 'PARAKEET']) {
+      expect(() =>
+        parseGatewayEnv({
+          AGENT_GATEWAY_TOKEN: VALID_TOKEN,
+          AGENT_KEYS_PRIVATE_KEY: VALID_PEM_MULTILINE,
+          AGENT_STT_ENGINE: invalidEngine,
+        }),
+      ).toThrow(/Invalid option/);
+    }
+
+    for (const invalidLimit of ['0', '33', '1.5', '-1', 'many']) {
+      expect(() =>
+        parseGatewayEnv({
+          AGENT_GATEWAY_TOKEN: VALID_TOKEN,
+          AGENT_KEYS_PRIVATE_KEY: VALID_PEM_MULTILINE,
+          AGENT_STT_MAX_SESSIONS: invalidLimit,
+        }),
+      ).toThrow(/AGENT_STT_MAX_SESSIONS/);
+    }
   });
 
   it('falls back to speech-to-text defaults when settings are blank', () => {

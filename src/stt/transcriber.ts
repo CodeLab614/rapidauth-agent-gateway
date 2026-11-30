@@ -7,7 +7,7 @@ export const DETECTABLE_LANGUAGES: readonly TranscriptionLanguage[] = ['en', 'es
 // Text and language produced by one transcription.
 export interface TranscriptionResult {
   text: string;
-  language: TranscriptionLanguage;
+  language?: TranscriptionLanguage;
 }
 
 // Engine-agnostic speech-to-text transcriber so routes can run against a fake in tests.
