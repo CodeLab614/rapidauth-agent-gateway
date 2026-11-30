@@ -38,6 +38,8 @@ Every error response uses `{ ok: false, code, message }` with one of the followi
 - `DECRYPT_FAILED`
 - `INVALID_KEY`
 - `PROVIDER_UNAVAILABLE`
+- `AUDIO_TOO_LONG`
+- `TRANSCRIPTION_UNAVAILABLE`
 
 Stack traces, internal errors, and secrets must never be exposed in error responses.
 
@@ -73,6 +75,14 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
     - `tool-call`: `{ toolCallId, toolName, input }`
     - `finish`: `{ finishReason: "stop" | "tool-calls" | "length" | "other", usage: { inputTokens, outputTokens } }`
     - `error`: `{ code: "INVALID_KEY" | "PROVIDER_UNAVAILABLE", message }` (emitted mid-stream without exposing raw provider errors or secrets)
+
+- `POST /v1/audio/transcriptions`
+  - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
+  - Request body: `{ audio, sampleRate: 16000, language?: "en" | "es", provider?: "openai" | "google" | "openrouter", encryptedKey?, model? }` (`provider` and `encryptedKey` come together; Anthropic is rejected because it has no STT) (`audio` is base64 little-endian signed 16-bit mono PCM, max 120 s)
+  - When `language` is omitted the gateway detects `en` or `es` (one decoder pass over the first 30 s); when provided it is forced.
+  - With a provider the user's own key transcribes; on any failure (or decrypt error) the gateway falls back to local Whisper, and answers `503` only if local STT is disabled too.
+  - Success `200`: `{ ok: true, text, language?, engine: "openai" | "google" | "openrouter" | "local" }`. Errors: `400` `INVALID_REQUEST`, `401` `UNAUTHORIZED`, `413` `AUDIO_TOO_LONG`, `503` `TRANSCRIPTION_UNAVAILABLE`.
+  - Runs a local Whisper model (`@huggingface/transformers`) configured by `AGENT_STT_ENABLED`, `AGENT_STT_MODEL`, `AGENT_STT_CACHE_DIR`, `AGENT_STT_WARMUP`, `AGENT_STT_OPENAI_MODEL`, `AGENT_STT_GOOGLE_MODEL`.
 
 ## Code & Repository Rules
 

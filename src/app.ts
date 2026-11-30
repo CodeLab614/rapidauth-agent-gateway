@@ -6,6 +6,8 @@ import type { StreamChatFn } from './chat/stream-chat';
 import type { GatewayErrorResponse } from './contract';
 import type { verifyProviderKey } from './providers/verify-key';
 import { createV1Router } from './routes/v1';
+import type { cloudTranscribe, CloudModelDefaults } from './stt/cloud-transcribe';
+import type { Transcriber } from './stt/transcriber';
 
 // Configuration options required to initialize the gateway Hono application.
 export interface GatewayAppOptions {
@@ -16,6 +18,10 @@ export interface GatewayAppOptions {
   streamChat?: StreamChatFn;
   fetchFn?: typeof fetch;
   providerTimeoutMs?: number;
+  transcriber?: Transcriber;
+  sttDefaults?: CloudModelDefaults;
+  cloudTranscribe?: typeof cloudTranscribe;
+  warn?: (message: string) => void;
 }
 
 /**

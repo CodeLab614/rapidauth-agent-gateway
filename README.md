@@ -73,11 +73,17 @@ Expected response:
 
 ### Gateway (`rapidauth-agent-gateway`)
 
-| Variable                 | Required | Default | Description                                                                                                                                      |
-| ------------------------ | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `AGENT_GATEWAY_TOKEN`    | Yes      | —       | Shared bearer token used to authenticate requests from RapidAuth. Must be at least 16 characters after trimming (generate with `keys:generate`). |
-| `AGENT_KEYS_PRIVATE_KEY` | Yes      | —       | 2048-bit RSA private key in PEM format (`PKCS#8` or `PKCS#1`). Single-line `.env` values with literal `\n` escapes are normalized automatically. |
-| `PORT`                   | No       | `4100`  | TCP port the HTTP server listens on. Must be an integer between `1` and `65535`.                                                                 |
+| Variable                 | Required | Default                        | Description                                                                                                                                      |
+| ------------------------ | -------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `AGENT_GATEWAY_TOKEN`    | Yes      | —                              | Shared bearer token used to authenticate requests from RapidAuth. Must be at least 16 characters after trimming (generate with `keys:generate`). |
+| `AGENT_KEYS_PRIVATE_KEY` | Yes      | —                              | 2048-bit RSA private key in PEM format (`PKCS#8` or `PKCS#1`). Single-line `.env` values with literal `\n` escapes are normalized automatically. |
+| `PORT`                   | No       | `4100`                         | TCP port the HTTP server listens on. Must be an integer between `1` and `65535`.                                                                 |
+| `AGENT_STT_ENABLED`      | No       | `true`                         | Enables local speech-to-text on `POST /v1/audio/transcriptions`. When `false` the endpoint answers `503 TRANSCRIPTION_UNAVAILABLE`.              |
+| `AGENT_STT_MODEL`        | No       | `onnx-community/whisper-small` | Hugging Face ONNX Whisper model used for transcription.                                                                                          |
+| `AGENT_STT_CACHE_DIR`    | No       | `.cache/stt-models`            | Directory where downloaded models are cached (a volume in Docker Compose).                                                                       |
+| `AGENT_STT_OPENAI_MODEL` | No       | `gpt-4o-mini-transcribe`       | Audio transcription model used with the user's OpenAI key for dictation.                                                                         |
+| `AGENT_STT_GOOGLE_MODEL` | No       | `gemini-2.5-flash`             | Gemini model used with the user's Google key for dictation (unless the request names a `gemini*` model).                                         |
+| `AGENT_STT_WARMUP`       | No       | `false`                        | When `true`, starts loading the model at boot (non-blocking) instead of on the first dictation request.                                          |
 
 ### Companion Variables in RapidAuth (`rapidauth-plugin-agent`)
 
@@ -122,13 +128,15 @@ Only these provider identifiers are accepted in v1:
 
 Every error response uses `{ "ok": false, "code": "<CODE>", "message": "<summary>" }`. Stack traces, internal errors, and secrets are never returned.
 
-| Code                   | HTTP Status         | Meaning                                                                                       |
-| ---------------------- | ------------------- | --------------------------------------------------------------------------------------------- |
-| `INVALID_REQUEST`      | `400` / `404`       | Malformed JSON, failed schema validation, unsupported provider, or unknown route.             |
-| `UNAUTHORIZED`         | `401`               | Missing, malformed, or invalid `Authorization: Bearer` token.                                 |
-| `DECRYPT_FAILED`       | `422`               | Ciphertext could not be decrypted with `AGENT_KEYS_PRIVATE_KEY` or plaintext key was invalid. |
-| `INVALID_KEY`          | `422` / SSE `error` | The upstream provider rejected the decrypted API key (`401`/`403` or provider auth error).    |
-| `PROVIDER_UNAVAILABLE` | `502` / `500` / SSE | Upstream provider timed out (`10s`), was unreachable, returned a `5xx`, or failed mid-stream. |
+| Code                        | HTTP Status         | Meaning                                                                                       |
+| --------------------------- | ------------------- | --------------------------------------------------------------------------------------------- |
+| `INVALID_REQUEST`           | `400` / `404`       | Malformed JSON, failed schema validation, unsupported provider, or unknown route.             |
+| `UNAUTHORIZED`              | `401`               | Missing, malformed, or invalid `Authorization: Bearer` token.                                 |
+| `DECRYPT_FAILED`            | `422`               | Ciphertext could not be decrypted with `AGENT_KEYS_PRIVATE_KEY` or plaintext key was invalid. |
+| `INVALID_KEY`               | `422` / SSE `error` | The upstream provider rejected the decrypted API key (`401`/`403` or provider auth error).    |
+| `PROVIDER_UNAVAILABLE`      | `502` / `500` / SSE | Upstream provider timed out (`10s`), was unreachable, returned a `5xx`, or failed mid-stream. |
+| `AUDIO_TOO_LONG`            | `413`               | Dictation audio is longer than 120 seconds or the request body exceeds the size limit.        |
+| `TRANSCRIPTION_UNAVAILABLE` | `503`               | Speech-to-text is disabled, or the model failed to load or run.                               |
 
 ### Endpoints
 
@@ -289,6 +297,32 @@ event: error
 data: {"code":"INVALID_KEY","message":"Provider rejected the API key"}
 ```
 
+#### `POST /v1/audio/transcriptions`
+
+Dictation. By default the gateway uses the user's own connected provider when it can transcribe audio (`openai`, `google`, `openrouter`) and falls back to a local Whisper model (via `@huggingface/transformers` and ONNX Runtime), which needs no API key. Anthropic has no audio input or speech-to-text API, so it never transcribes; with an Anthropic chat key the local model is used. Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
+
+Request body (strict JSON object):
+
+```json
+{ "audio": "<base64>", "sampleRate": 16000, "language": "en" }
+```
+
+- `audio`: base64 of little-endian signed 16-bit PCM, mono, 16 kHz. Empty audio, invalid base64, or an odd byte length returns `400 INVALID_REQUEST`.
+- `sampleRate`: must be `16000`.
+- `provider` (optional): `openai`, `google` or `openrouter` (`anthropic` returns `400`). Must be sent together with `encryptedKey` (same RSA-OAEP scheme as `/v1/chat/stream`), or both omitted.
+- `model` (optional, max 200 chars): the user's chat model. OpenAI ignores it and uses `AGENT_STT_OPENAI_MODEL` (transcription model). Google uses it only when it starts with `gemini`, otherwise `AGENT_STT_GOOGLE_MODEL`. OpenRouter requires it (audio is sent to that model as a WAV file); without it the local model is used.
+- If the provider fails (invalid key, provider error, a model that cannot take audio, 60 s timeout) or the key cannot be decrypted, the gateway logs a sanitized warning (never the key) and falls back to the local model. If local speech-to-text is disabled too, the response is `503 TRANSCRIPTION_UNAVAILABLE`.
+- `language` (optional): `en` or `es`. When provided, it is forced. When omitted, the gateway detects the spoken language (English or Spanish) with one decoder pass over the first 30 seconds, then transcribes in that language, so Spanish speech is never translated to English.
+- Audio longer than 120 seconds (3,840,000 decoded bytes) or a body above the limit (about 5.2 MB) returns `413 AUDIO_TOO_LONG`.
+
+Success `200`: `{ "ok": true, "text": "...", "language": "en", "engine": "local" }` (`text` is trimmed and `""` when nothing was said; `language` is the optional `en` or `es` used by the local engine or the requested one; `engine` is always present: `openai`, `google`, `openrouter` or `local`). If the feature is disabled or the model fails to load or run, the response is `503 TRANSCRIPTION_UNAVAILABLE`.
+
+Operational notes:
+
+- The model loads lazily on the first request and is downloaded from Hugging Face into `AGENT_STT_CACHE_DIR` (about 1 GB for the default `whisper-small`, roughly 1 s per phrase on CPU; `onnx-community/whisper-base` is about 280 MB and less accurate), so the first request is slow (several seconds to minutes depending on the network). Set `AGENT_STT_WARMUP=true` to load it at boot, and keep the cache directory on a persistent volume.
+- Inference runs on the CPU, one request at a time (requests queue), so concurrent dictation uses at most one core-heavy job.
+- A recording with only silence may come back as filler text such as `you`; the client should ignore very short results from silent input.
+
 ## Running with Docker & Deployment
 
 ### Docker Compose
@@ -306,9 +340,11 @@ docker compose ps
 curl http://127.0.0.1:4100/v1/health
 ```
 
+Docker Compose stores downloaded speech-to-text models in the `stt-models` named volume, so they survive rebuilds.
+
 ### Standalone Docker Image
 
-The multi-stage `Dockerfile` builds the bundle with `oven/bun:1-alpine`, installs production-only dependencies, and runs as the non-root `node` user on `node:24-alpine` with a built-in `HEALTHCHECK` against `http://127.0.0.1:${PORT:-4100}/v1/health`.
+The multi-stage `Dockerfile` builds the bundle with `oven/bun:1-slim`, installs production-only dependencies, and runs as the non-root `node` user on `node:24-bookworm-slim` (Debian/glibc, because ONNX Runtime does not run on Alpine/musl) with a built-in `HEALTHCHECK` against `http://127.0.0.1:${PORT:-4100}/v1/health`.
 
 ```bash
 docker build -t rapidauth-agent-gateway:latest .
@@ -316,6 +352,7 @@ docker run -d \
   --name rapidauth-agent-gateway \
   --env-file .env \
   -p 4100:4100 \
+  -v stt-models:/app/.cache/stt-models \
   --restart unless-stopped \
   rapidauth-agent-gateway:latest
 ```

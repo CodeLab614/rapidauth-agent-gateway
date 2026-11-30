@@ -13,6 +13,8 @@ export const GATEWAY_ERROR_CODES = [
   'DECRYPT_FAILED',
   'INVALID_KEY',
   'PROVIDER_UNAVAILABLE',
+  'AUDIO_TOO_LONG',
+  'TRANSCRIPTION_UNAVAILABLE',
 ] as const;
 
 // Maximum allowed character length for a base64-encoded encrypted API key payload.

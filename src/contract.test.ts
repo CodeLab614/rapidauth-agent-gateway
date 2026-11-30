@@ -24,6 +24,8 @@ describe('contract', () => {
       'DECRYPT_FAILED',
       'INVALID_KEY',
       'PROVIDER_UNAVAILABLE',
+      'AUDIO_TOO_LONG',
+      'TRANSCRIPTION_UNAVAILABLE',
     ]);
   });
 
