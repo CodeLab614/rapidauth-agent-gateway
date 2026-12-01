@@ -4,6 +4,7 @@ import type {
   PerformanceInterval,
 } from './langfuse-query';
 import type { PerformanceDay, PerformanceTotals } from './performance';
+import { isGatewayVersionAtLeast060 } from './gateway-version';
 
 /** Aggregates supplied by the Metrics API for one reporting period. */
 export function aggregatePerformance(
@@ -11,6 +12,10 @@ export function aggregatePerformance(
   interval: PerformanceInterval,
 ): PerformanceTotals {
   const turns = data.observations.filter((item) => item.name === 'agent-turn');
+  const currentTurns = turns.filter((item) =>
+    isGatewayVersionAtLeast060(item.metadata?.gatewayVersion),
+  );
+  const closedTurns = currentTurns.filter((item) => item.metadata?.closed === true);
   const generations = data.observations.filter((item) => item.name?.startsWith('chat '));
   const feedback = data.scores.filter((item) => item.name === 'user-feedback');
   const metrics = data.metrics;
@@ -23,13 +28,8 @@ export function aggregatePerformance(
       percentile(
         data.observations.filter((item) => item.name === 'turn:first-text').map(durationMs),
       ),
-    totalTimeP95Ms:
-      metricDuration(metrics, 'totalTimeP95Ms', 'p95_latency') ?? percentile(turns.map(durationMs)),
-    unansweredTurns:
-      metricNumber(metrics, 'unansweredTurns', 'count_count') !== undefined
-        ? metricNumber(metrics, 'unansweredTurns', 'count_count')! +
-          countUnclosed(data.observations, interval.to)
-        : getUnansweredCount(data.observations, interval.to),
+    totalTimeP95Ms: percentile(closedTurns.map(turnDurationMs)),
+    unansweredTurns: getUnansweredCount(data.observations, interval.to),
     writeAttempts: customFailures.attempts,
     writeFailures: customFailures.failures,
     feedbackCount: metricNumber(metrics, 'feedbackCount', 'count_count') ?? feedback.length,
@@ -53,10 +53,10 @@ export function aggregatePerformance(
     totalCost: metricNumber(metrics, 'totalCost', 'sum_totalCost') ?? sumCost(generations),
     modelShare: getModelShare(metrics, turnsCount),
     avgRounds:
-      turnsCount === 0
+      currentTurns.length === 0
         ? 0
-        : (metricNumber(metrics, 'roundCount', 'count_count') ??
-            turns.reduce((total, item) => total + metadataNumber(item, 'rounds'), 0)) / turnsCount,
+        : currentTurns.reduce((total, item) => total + metadataNumber(item, 'rounds'), 0) /
+          currentTurns.length,
   };
 }
 
@@ -72,6 +72,10 @@ export function buildDailyPerformance(
     const day = cursor.toISOString().slice(0, 10);
     const rows = data.observations.filter((item) => item.startTime?.startsWith(day));
     const turns = rows.filter((item) => item.name === 'agent-turn');
+    const currentTurns = turns.filter((item) =>
+      isGatewayVersionAtLeast060(item.metadata?.gatewayVersion),
+    );
+    const closedTurns = currentTurns.filter((item) => item.metadata?.closed === true);
     const feedback = data.scores.filter(
       (item) => item.timestamp?.startsWith(day) && item.name === 'user-feedback',
     );
@@ -81,14 +85,8 @@ export function buildDailyPerformance(
       waitTimeP95Ms:
         metricDailyDuration(data.metrics, 'waitTimeP95Ms', day) ??
         percentile(rows.filter((item) => item.name === 'turn:first-text').map(durationMs)),
-      totalTimeP95Ms:
-        metricDailyDuration(data.metrics, 'totalTimeP95Ms', day) ??
-        percentile(turns.map(durationMs)),
-      unansweredTurns:
-        metricDailyNumber(data.metrics, 'unansweredTurns', day, 'count_count') !== undefined
-          ? metricDailyNumber(data.metrics, 'unansweredTurns', day, 'count_count')! +
-            countUnclosed(rows, interval.to)
-          : getUnansweredCount(rows, interval.to),
+      totalTimeP95Ms: percentile(closedTurns.map(turnDurationMs)),
+      unansweredTurns: getUnansweredCount(rows, interval.to),
       turns: metricDailyNumber(data.metrics, 'turns', day, 'count_count') ?? turns.length,
       totalCost:
         metricDailyNumber(data.metrics, 'totalCost', day, 'sum_totalCost') ??
@@ -135,27 +133,13 @@ function getWriteCounts(observations: LangfuseObservation[]) {
   };
 }
 
-// Counts error turns and unclosed turns older than five minutes when metadata metrics are absent.
+// Counts supported error turns and aged open turns from the bounded observations.
 function getUnansweredCount(observations: LangfuseObservation[], now: Date): number {
   return observations.filter((item) => {
-    if (item.name !== 'agent-turn') return false;
+    if (item.name !== 'agent-turn' || !isGatewayVersionAtLeast060(item.metadata?.gatewayVersion))
+      return false;
     if (isError(item)) return true;
     if (item.metadata?.closed === true || !item.startTime) return false;
-    const startedAt = new Date(item.startTime).getTime();
-    return Number.isFinite(startedAt) && startedAt <= now.getTime() - 300_000;
-  }).length;
-}
-
-// Counts only aged open turns so metric-reported ERROR turns are not counted twice.
-function countUnclosed(observations: LangfuseObservation[], now: Date): number {
-  return observations.filter((item) => {
-    if (
-      item.name !== 'agent-turn' ||
-      item.metadata?.closed === true ||
-      isError(item) ||
-      !item.startTime
-    )
-      return false;
     const startedAt = new Date(item.startTime).getTime();
     return Number.isFinite(startedAt) && startedAt <= now.getTime() - 300_000;
   }).length;
@@ -243,10 +227,15 @@ function sumCost(observations: LangfuseObservation[]): number {
 }
 
 // Calculates the nearest-rank 95th percentile.
-function percentile(values: number[]): number {
+function percentile(values: number[]): number | null {
   const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
-  if (sorted.length === 0) return 0;
+  if (sorted.length === 0) return null;
   return sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)]!;
+}
+
+// Reads a closed turn duration from metadata or its Langfuse timestamps.
+function turnDurationMs(item: LangfuseObservation): number {
+  return metadataNumber(item, 'totalMs') || durationMs(item);
 }
 
 // Returns a non-negative observation duration in milliseconds.

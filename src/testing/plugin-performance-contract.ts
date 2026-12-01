@@ -4,15 +4,15 @@ export type PluginPerformanceRange = 'today' | '7d' | '30d' | '90d';
 // Aggregated period totals copied from the plugin's public performance contract.
 export interface PluginPerformanceTotals {
   turns: number;
-  waitTimeP95Ms: number;
-  totalTimeP95Ms: number;
+  waitTimeP95Ms: number | null;
+  totalTimeP95Ms: number | null;
   unansweredTurns: number;
   writeAttempts: number;
   writeFailures: number;
   feedbackCount: number;
   dislikeCount: number;
   dictationSessions: number;
-  dictationPartialP95Ms: number;
+  dictationPartialP95Ms: number | null;
   inputTokens: number;
   cachedInputTokens: number | null;
   totalCost: number;
@@ -23,8 +23,8 @@ export interface PluginPerformanceTotals {
 // Daily series row copied from the plugin's public performance contract.
 export interface PluginPerformanceDay {
   day: string;
-  waitTimeP95Ms: number;
-  totalTimeP95Ms: number;
+  waitTimeP95Ms: number | null;
+  totalTimeP95Ms: number | null;
   unansweredTurns: number;
   turns: number;
   totalCost: number;
@@ -32,7 +32,7 @@ export interface PluginPerformanceDay {
   inputTokens: number;
   dislikeCount: number;
   feedbackCount: number;
-  dictationPartialP95Ms: number;
+  dictationPartialP95Ms: number | null;
 }
 
 // Review row copied from the plugin's public performance contract.

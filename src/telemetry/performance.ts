@@ -5,6 +5,7 @@ import type {
   LangfuseScore,
   PerformanceInterval,
 } from './langfuse-query';
+import { isGatewayVersionAtLeast060 } from './gateway-version';
 
 // Supported performance summary periods.
 export const PERFORMANCE_RANGES = ['today', '7d', '30d', '90d'] as const;
@@ -15,15 +16,15 @@ export type PerformanceRange = (typeof PERFORMANCE_RANGES)[number];
 // Aggregate metrics for one time period.
 export interface PerformanceTotals {
   turns: number;
-  waitTimeP95Ms: number;
-  totalTimeP95Ms: number;
+  waitTimeP95Ms: number | null;
+  totalTimeP95Ms: number | null;
   unansweredTurns: number;
   writeAttempts: number;
   writeFailures: number;
   feedbackCount: number;
   dislikeCount: number;
   dictationSessions: number;
-  dictationPartialP95Ms: number;
+  dictationPartialP95Ms: number | null;
   inputTokens: number;
   cachedInputTokens: number | null;
   totalCost: number;
@@ -34,8 +35,8 @@ export interface PerformanceTotals {
 // One daily data point for trend charts.
 export interface PerformanceDay {
   day: string;
-  waitTimeP95Ms: number;
-  totalTimeP95Ms: number;
+  waitTimeP95Ms: number | null;
+  totalTimeP95Ms: number | null;
   unansweredTurns: number;
   turns: number;
   totalCost: number;
@@ -43,7 +44,7 @@ export interface PerformanceDay {
   inputTokens: number;
   dislikeCount: number;
   feedbackCount: number;
-  dictationPartialP95Ms: number;
+  dictationPartialP95Ms: number | null;
 }
 
 // Review item from one problematic user turn.
@@ -174,6 +175,7 @@ function getErrorReasons(observations: LangfuseObservation[], now: Date) {
   const counts = new Map<string, number>();
   for (const item of observations) {
     if (item.name !== 'agent-turn') continue;
+    if (!isGatewayVersionAtLeast060(item.metadata?.gatewayVersion)) continue;
     const errorCode = stringValue(item.metadata?.errorCode);
     const isOpenTooLong =
       item.metadata?.closed !== true && isOlderThan(item.startTime, now, 300_000);
@@ -204,10 +206,11 @@ function getReviewTurns(
       const rounds = metadataNumber(item, 'rounds');
       const dislike = negatives.find((score) => score.traceId === item.traceId);
       const hasError =
-        item.level === 'ERROR' ||
-        item.metadata?.aborted === true ||
-        Boolean(item.metadata?.errorCode) ||
-        (item.metadata?.closed !== true && isOlderThan(item.startTime, now, 300_000));
+        isGatewayVersionAtLeast060(item.metadata?.gatewayVersion) &&
+        (item.level === 'ERROR' ||
+          item.metadata?.aborted === true ||
+          Boolean(item.metadata?.errorCode) ||
+          (item.metadata?.closed !== true && isOlderThan(item.startTime, now, 300_000)));
       const reason = hasError
         ? 'error'
         : dislike

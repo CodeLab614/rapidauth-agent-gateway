@@ -9,7 +9,10 @@ describe('performance metric aggregation', () => {
       to: new Date('2026-12-01T00:00:00.000Z'),
     };
     const data = {
-      observations: [],
+      observations: [
+        { name: 'agent-turn', metadata: { gatewayVersion: '0.6.0', rounds: 2 } },
+        { name: 'agent-turn', metadata: { gatewayVersion: '0.6.0', rounds: 2 } },
+      ],
       scores: [],
       metrics: {
         turns: [{ count_count: 4 }],
@@ -57,18 +60,18 @@ describe('performance metric aggregation', () => {
         {
           name: 'agent-turn',
           startTime: '2026-11-30T11:00:00.000Z',
-          metadata: { closed: false },
+          metadata: { gatewayVersion: '0.6.0', closed: false },
         },
         {
           name: 'agent-turn',
           startTime: '2026-11-30T11:00:00.000Z',
           level: 'ERROR',
-          metadata: { closed: false },
+          metadata: { gatewayVersion: '0.6.0', closed: false },
         },
         {
           name: 'agent-turn',
           startTime: '2026-11-30T11:59:00.000Z',
-          metadata: { closed: false },
+          metadata: { gatewayVersion: '0.6.0', closed: false },
         },
       ],
       scores: [],
@@ -85,5 +88,78 @@ describe('performance metric aggregation', () => {
 
     expect(totals.unansweredTurns).toBe(2);
     expect(daily[0]?.unansweredTurns).toBe(2);
+  });
+
+  it('pre-0.6.0 turns are not counted as not_closed', () => {
+    const interval = {
+      from: new Date('2026-11-30T00:00:00.000Z'),
+      to: new Date('2026-11-30T12:00:00.000Z'),
+    };
+    const data = {
+      observations: [
+        {
+          name: 'agent-turn',
+          startTime: '2026-11-30T10:00:00.000Z',
+          endTime: '2026-11-30T11:00:00.000Z',
+          level: 'ERROR',
+          metadata: { gatewayVersion: '0.5.0', closed: false, rounds: 4 },
+        },
+      ],
+      scores: [],
+      metrics: { totalTimeP95Ms: [{ p95_latency: 3600 }], roundCount: [{ count_count: 4 }] },
+    };
+
+    const totals = aggregatePerformance(data, interval);
+    const daily = buildDailyPerformance(data, interval);
+
+    expect(totals.unansweredTurns).toBe(0);
+    expect(totals.totalTimeP95Ms).toBeNull();
+    expect(totals.avgRounds).toBe(0);
+    expect(daily[0]?.unansweredTurns).toBe(0);
+  });
+
+  it('totalTime uses only closed turns', () => {
+    const interval = {
+      from: new Date('2026-11-30T00:00:00.000Z'),
+      to: new Date('2026-12-01T00:00:00.000Z'),
+    };
+    const data = {
+      observations: [
+        {
+          name: 'agent-turn',
+          startTime: '2026-11-30T10:00:00.000Z',
+          endTime: '2026-11-30T10:00:08.000Z',
+          metadata: { gatewayVersion: '0.6.0', closed: true, totalMs: 8_000 },
+        },
+        {
+          name: 'agent-turn',
+          startTime: '2026-11-30T10:00:00.000Z',
+          endTime: '2026-11-30T11:00:00.000Z',
+          metadata: { gatewayVersion: '0.6.0', closed: false, totalMs: 3_600_000 },
+        },
+      ],
+      scores: [],
+      metrics: { totalTimeP95Ms: [{ p95_latency: 3600 }] },
+    };
+
+    expect(aggregatePerformance(data, interval).totalTimeP95Ms).toBe(8_000);
+    expect(buildDailyPerformance(data, interval)[0]?.totalTimeP95Ms).toBe(8_000);
+  });
+
+  it('p95 fields are null without observations', () => {
+    const interval = {
+      from: new Date('2026-11-30T00:00:00.000Z'),
+      to: new Date('2026-12-01T00:00:00.000Z'),
+    };
+    const data = { observations: [], scores: [], metrics: {} };
+    const totals = aggregatePerformance(data, interval);
+    const daily = buildDailyPerformance(data, interval);
+
+    expect(totals.waitTimeP95Ms).toBeNull();
+    expect(totals.totalTimeP95Ms).toBeNull();
+    expect(totals.dictationPartialP95Ms).toBeNull();
+    expect(daily[0]?.waitTimeP95Ms).toBeNull();
+    expect(daily[0]?.totalTimeP95Ms).toBeNull();
+    expect(daily[0]?.dictationPartialP95Ms).toBeNull();
   });
 });

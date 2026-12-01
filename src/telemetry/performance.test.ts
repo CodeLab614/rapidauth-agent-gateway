@@ -39,7 +39,13 @@ describe('performance response', () => {
         userId: 'a'.repeat(64),
         startTime: '2026-11-29T00:00:00.000Z',
         endTime: '2026-11-29T00:00:15.000Z',
-        metadata: { closed: true, totalMs: 15_000, rounds: 3, userText: 'private text' },
+        metadata: {
+          closed: true,
+          gatewayVersion: '0.6.0',
+          totalMs: 15_000,
+          rounds: 3,
+          userText: 'private text',
+        },
         level: 'DEFAULT',
       },
       {
@@ -112,7 +118,7 @@ describe('performance response', () => {
             traceId: 'old',
             name: 'agent-turn',
             startTime: '2026-11-30T12:00:00.000Z',
-            metadata: { closed: false },
+            metadata: { closed: false, gatewayVersion: '0.6.0' },
             userId: 'b'.repeat(64),
           },
         ],
@@ -134,7 +140,7 @@ describe('performance response', () => {
       startTime: new Date(Date.UTC(2026, 10, 29, 0, index)).toISOString(),
       endTime: new Date(Date.UTC(2026, 10, 29, 0, index, 20)).toISOString(),
       level: index === 0 ? 'ERROR' : 'DEFAULT',
-      metadata: { closed: true, totalMs: 20_000, rounds: 3 },
+      metadata: { closed: true, gatewayVersion: '0.6.0', totalMs: 20_000, rounds: 3 },
     }));
     const result = await buildPerformanceResponse({
       range: '7d',
@@ -158,7 +164,7 @@ describe('performance response', () => {
           userId: 'a'.repeat(64),
           startTime: '2026-11-29T01:00:00.000Z',
           endTime: '2026-11-29T01:00:08.000Z',
-          metadata: { closed: true, rounds: 2 },
+          metadata: { closed: true, gatewayVersion: '0.6.0', rounds: 2 },
         },
         {
           name: 'turn:first-text',
@@ -370,39 +376,50 @@ describe('performance response', () => {
             traceId: 'explicit',
             startTime: '2026-11-30T11:50:00.000Z',
             level: 'ERROR',
-            metadata: { errorCode: 'key_invalid', closed: true },
+            metadata: { gatewayVersion: '0.6.0', errorCode: 'key_invalid', closed: true },
           },
           {
             name: 'agent-turn',
             traceId: 'aborted',
             startTime: '2026-11-30T11:50:00.000Z',
-            metadata: { aborted: true, closed: true },
+            metadata: { gatewayVersion: '0.6.0', aborted: true, closed: true },
           },
           {
             name: 'agent-turn',
             traceId: 'open',
             startTime: '2026-11-30T11:50:00.000Z',
-            metadata: { closed: false },
+            metadata: { gatewayVersion: '0.6.0', closed: false },
           },
           {
             name: 'agent-turn',
             traceId: 'invalid-date',
             startTime: 'invalid',
-            metadata: { closed: false },
+            metadata: { gatewayVersion: '0.6.0', closed: false },
           },
           {
             name: 'agent-turn',
             traceId: 'quiet',
             startTime: '2026-11-30T11:55:00.000Z',
-            metadata: { closed: true },
+            metadata: { gatewayVersion: '0.6.0', closed: true },
           },
           {
             name: 'agent-turn',
             traceId: 'many-rounds',
             sessionId: 'session',
-            metadata: { closed: true, rounds: 3 },
+            metadata: { gatewayVersion: '0.6.0', closed: true, rounds: 3 },
           },
-          { name: 'agent-turn', traceId: 'missing-time', metadata: { closed: false } },
+          {
+            name: 'agent-turn',
+            traceId: 'old-error',
+            startTime: '2026-11-30T10:00:00.000Z',
+            level: 'ERROR',
+            metadata: { gatewayVersion: '0.5.0', errorCode: 'provider_error' },
+          },
+          {
+            name: 'agent-turn',
+            traceId: 'missing-time',
+            metadata: { gatewayVersion: '0.6.0', closed: false },
+          },
           { name: 'not-a-turn' },
           { name: 'tool:no-effect', metadata: { effect: 'read', outcome: 'failed' } },
           {
@@ -456,7 +473,7 @@ describe('performance response', () => {
     });
     if (result.ok && result.available) {
       expect(result.current).toMatchObject({
-        turns: 7,
+        turns: 8,
         unansweredTurns: 3,
         inputTokens: 0,
         cachedInputTokens: null,
@@ -477,6 +494,9 @@ describe('performance response', () => {
         { userId: 'e'.repeat(64), comment: 'No timestamp', at: '' },
       ]);
       expect(result.reviewTurns.map((item) => item.reason)).toContain('error');
+      expect(result.reviewTurns).not.toContainEqual(
+        expect.objectContaining({ turnId: 'old-error', reason: 'error' }),
+      );
       expect(result.reviewTurns).toContainEqual(
         expect.objectContaining({
           turnId: 'many-rounds',
