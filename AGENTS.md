@@ -48,7 +48,7 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
 
 - `GET /v1/health`
   - Public (no Bearer token required).
-  - Response `200`: `{ ok: true, version: "0.6.0", keyFingerprint }`
+  - Response `200`: `{ ok: true, version: "0.6.1", keyFingerprint }`
 - `POST /v1/keys/test`
   - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
   - Request body: `{ provider, encryptedKey }` (`encryptedKey` is a base64-encoded RSA-OAEP ciphertext)
@@ -88,6 +88,7 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
 - `GET /v1/telemetry/performance?range=today|7d|30d|90d`
   - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`. `range` defaults to `7d`; unknown values return `400 INVALID_REQUEST`.
   - Reads Langfuse v4 in read-only mode with `GET /api/public/v2/metrics` (`observations` and `scores-numeric` views), `GET /api/public/v2/observations?fields=core,basic,time,usage,model,metadata`, and `GET /api/public/v3/scores?fields=details,subject`. Each Langfuse request has a 5-second timeout. When `LANGFUSE_ENVIRONMENT` is set, all requests filter to that environment; otherwise `allEnvironments` is `true`.
+  - Metrics API `p95_latency` values are already milliseconds and are returned unchanged for wait and dictation durations, including daily series.
   - Responses are cached in process memory for 60 seconds per range. The previous period has the same duration and ends at the start of the current period.
   - When Langfuse is not configured, response `200` is `{ ok: true, available: false, reason: "not_configured" }`. On query failure, response `503` is `{ ok: false, code: "PROVIDER_UNAVAILABLE", message: "Performance data is unavailable" }` without internal details.
   - Available response `200` has `{ ok: true, available: true, range, from, to, current, previous, daily, failingActions, errorReasons, reviewTurns, recentDislikeComments, allEnvironments }`. `current` and `previous` contain `turns`, `waitTimeP95Ms: number | null`, `totalTimeP95Ms: number | null`, `unansweredTurns`, `writeAttempts`, `writeFailures`, `feedbackCount`, `dislikeCount`, `dictationSessions`, `dictationPartialP95Ms: number | null`, `inputTokens`, `cachedInputTokens: number | null`, `totalCost`, `modelShare: number` (model generation duration divided by turn duration, or 0 with no turns), and `avgRounds`. Each `daily` row contains `day`, `waitTimeP95Ms: number | null`, `totalTimeP95Ms: number | null`, `unansweredTurns`, `turns`, `totalCost`, `cachedInputTokens: number | null`, `inputTokens`, `dislikeCount`, `feedbackCount`, and `dictationPartialP95Ms: number | null`. A p95 is `null` when there are no observations to calculate it.

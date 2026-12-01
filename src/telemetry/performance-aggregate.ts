@@ -156,14 +156,14 @@ function metricNumber(
   return numberValue(rows[0][field]);
 }
 
-// Converts a duration metric in seconds to the response's milliseconds.
+// Reads a Metrics API duration in milliseconds.
 function metricDuration(
   metrics: Record<string, unknown>,
   name: string,
   field: string,
 ): number | undefined {
   const value = metricNumber(metrics, name, field);
-  return value === undefined ? undefined : value * 1000;
+  return value;
 }
 
 // Reads the value for one day from a daily metric.
@@ -187,14 +187,14 @@ function metricDailyRows(metrics: Record<string, unknown>, name: string, day: st
     : [];
 }
 
-// Reads a daily duration metric and converts seconds to milliseconds.
+// Reads a daily Metrics API duration in milliseconds.
 function metricDailyDuration(
   metrics: Record<string, unknown>,
   name: string,
   day: string,
 ): number | undefined {
   const value = metricDailyNumber(metrics, name, day, 'p95_latency');
-  return value === undefined ? undefined : value * 1000;
+  return value;
 }
 
 // Finds the cached-input usage bucket, preserving absence as null.

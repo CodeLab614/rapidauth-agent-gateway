@@ -16,7 +16,7 @@ import {
 
 describe('contract', () => {
   it('exports the expected gateway version and closed enums', () => {
-    expect(GATEWAY_VERSION).toBe('0.6.0');
+    expect(GATEWAY_VERSION).toBe('0.6.1');
     expect(AGENT_PROVIDERS).toEqual(['anthropic', 'openai', 'google', 'openrouter']);
     expect(GATEWAY_ERROR_CODES).toEqual([
       'INVALID_REQUEST',

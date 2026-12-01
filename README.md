@@ -64,7 +64,7 @@ Expected response:
 ```json
 {
   "ok": true,
-  "version": "0.6.0",
+  "version": "0.6.1",
   "keyFingerprint": "64-character-lowercase-sha256-hex-digest"
 }
 ```
@@ -198,7 +198,7 @@ Response `200 OK`:
 ```json
 {
   "ok": true,
-  "version": "0.6.0",
+  "version": "0.6.1",
   "keyFingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 }
 ```

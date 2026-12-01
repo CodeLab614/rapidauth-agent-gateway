@@ -228,8 +228,8 @@ describe('performance response', () => {
       metrics: {
         turns: [null],
         totalTimeP95Ms: [],
-        waitTimeP95Ms: [{ p95_latency: 0.5 }],
-        dictationPartialP95Ms: [{ p95_latency: 0.3 }],
+        waitTimeP95Ms: [{ p95_latency: 2896 }],
+        dictationPartialP95Ms: [{ p95_latency: 2896 }],
         inputTokens: [{ sum_inputTokens: 30 }],
         cachedInputTokens: [{ usageType: 'input_cached_tokens', sum_usageByType: 10 }],
         modelTimeMs: [{ sum_latency: 4 }],
@@ -237,7 +237,7 @@ describe('performance response', () => {
         totalCost: [{ sum_totalCost: 1 }],
         feedbackCount: [{ count_count: 2 }],
         dislikeCount: [{ count_count: 1 }],
-        'daily:waitTimeP95Ms': [{ time_dimension: '2026-11-29', p95_latency: 0.45 }],
+        'daily:waitTimeP95Ms': [{ time_dimension: '2026-11-29', p95_latency: 2896 }],
         'daily:totalTimeP95Ms': [{ time_dimension: '2026-11-29', p95_latency: 8 }],
         'daily:totalCost': [{ time_dimension: '2026-11-29', sum_totalCost: 1 }],
         'daily:inputTokens': [{ time_dimension: '2026-11-29', sum_inputTokens: 30 }],
@@ -246,24 +246,22 @@ describe('performance response', () => {
         ],
         'daily:feedbackCount': [{ time_dimension: '2026-11-29', count_count: 2 }],
         'daily:dislikeCount': [{ time_dimension: '2026-11-29', count_count: 1 }],
-        'daily:dictationPartialP95Ms': [{ time_dimension: '2026-11-29', p95_latency: 0.25 }],
+        'daily:dictationPartialP95Ms': [{ time_dimension: '2026-11-29', p95_latency: 2896 }],
       },
     };
     const result = await buildPerformanceResponse({
       range: '7d',
       now: new Date('2026-11-30T12:00:00.000Z'),
       environment: undefined,
-      query: async (from) =>
-        from.getTime() < new Date('2026-11-23T12:00:00.000Z').getTime()
-          ? { observations: [], scores: [], metrics: {} }
-          : data,
+      query: async () => data,
     });
     if (result.ok && result.available) {
+      expect(result.previous).toMatchObject({ waitTimeP95Ms: 2896, dictationPartialP95Ms: 2896 });
       expect(result.current).toMatchObject({
         turns: 1,
-        waitTimeP95Ms: 500,
+        waitTimeP95Ms: 2896,
         totalTimeP95Ms: 8_000,
-        dictationPartialP95Ms: 300,
+        dictationPartialP95Ms: 2896,
         inputTokens: 30,
         cachedInputTokens: 10,
         totalCost: 1,
@@ -274,13 +272,13 @@ describe('performance response', () => {
       });
       expect(result.current.modelShare).toBe(0.5);
       expect(result.daily.find((day) => day.day === '2026-11-29')).toMatchObject({
-        waitTimeP95Ms: 450,
+        waitTimeP95Ms: 2896,
         totalTimeP95Ms: 8_000,
         inputTokens: 30,
         totalCost: 1,
         feedbackCount: 2,
         dislikeCount: 1,
-        dictationPartialP95Ms: 250,
+        dictationPartialP95Ms: 2896,
       });
       expect(result.failingActions).toEqual(
         expect.arrayContaining([
