@@ -32,6 +32,12 @@ const app = createGatewayApp({
   parakeetEngine,
   sttDefaults: { openaiModel: env.sttOpenaiModel, googleModel: env.sttGoogleModel },
   telemetryService,
+  langfuse: {
+    baseUrl: env.langfuseBaseUrl ?? '',
+    publicKey: env.langfusePublicKey ?? '',
+    secretKey: env.langfuseSecretKey ?? '',
+    environment: env.langfuseEnvironment,
+  },
 });
 
 if (transcriber !== undefined && env.sttWarmup) {

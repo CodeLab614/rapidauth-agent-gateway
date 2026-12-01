@@ -30,7 +30,9 @@ import { decodePcm16Base64, MAX_AUDIO_BODY_BYTES } from '../stt/pcm';
 import { pcm16ToWav } from '../stt/wav';
 import type { Transcriber } from '../stt/transcriber';
 import type { TelemetryService } from '../telemetry/telemetry';
+import type { LangfuseQueryOptions } from '../telemetry/langfuse-query';
 import { createDictationRouter } from './v1-audio-dictation';
+import { createPerformanceRouter } from './v1-performance';
 import { createTelemetryRouter } from './v1-telemetry';
 
 // Dependencies required to construct the versioned `/v1` router.
@@ -51,6 +53,7 @@ export interface V1RoutesOptions {
   sttMaxSessions?: number;
   parakeetEngine?: Pick<ParakeetEngine, 'createSegmenter' | 'transcribeSegment'>;
   telemetryService?: TelemetryService;
+  langfuse?: Omit<LangfuseQueryOptions, 'fetchFn'>;
 }
 
 /**
@@ -78,6 +81,14 @@ export function createV1Router(options: V1RoutesOptions): Hono {
 
   v1.route('/audio/dictation', createDictationRouter(options.gatewayToken, dictationSessions));
   v1.route('/telemetry', createTelemetryRouter(options.gatewayToken, options.telemetryService));
+  v1.route(
+    '/telemetry/performance',
+    createPerformanceRouter({
+      gatewayToken: options.gatewayToken,
+      langfuse: options.langfuse,
+      fetchFn: options.fetchFn,
+    }),
+  );
 
   v1.get('/health', (c) => {
     const body: HealthResponse = {

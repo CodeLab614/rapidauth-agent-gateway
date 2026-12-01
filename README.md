@@ -64,7 +64,7 @@ Expected response:
 ```json
 {
   "ok": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "keyFingerprint": "64-character-lowercase-sha256-hex-digest"
 }
 ```
@@ -198,7 +198,7 @@ Response `200 OK`:
 ```json
 {
   "ok": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "keyFingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 }
 ```
@@ -372,6 +372,18 @@ Success is `202 { "ok": true }`, even when Langfuse is disabled. Invalid JSON or
 
 Bearer-protected endpoint accepting `{ "turnId", "sessionId", "userId", "name": "user-feedback", "value": 1 | -1, "comment?" }`. Comments are limited to 500 characters. The gateway creates a numeric Langfuse score attached to trace `turnId` (forwarding only `traceId` as the association) and returns `202 { "ok": true }`, also when Langfuse is disabled. Invalid JSON or schema returns `400 INVALID_REQUEST`.
 
+#### `GET /v1/telemetry/performance?range=today|7d|30d|90d`
+
+Bearer-protected read-only summary for the agent performance page. `range` defaults to `7d`; unsupported ranges return `400 INVALID_REQUEST`. The current and previous windows have equal duration, and the previous one ends where the current one begins.
+
+The gateway reads aggregates from Langfuse's v2 metrics API, turn/action observations from v2 observations, and individual feedback from v3 scores. Requests time out after five seconds. If `LANGFUSE_ENVIRONMENT` is set, the results are filtered to that environment; otherwise the response sets `allEnvironments: true`. Results are cached in memory for 60 seconds per range.
+
+When Langfuse credentials are missing, the endpoint returns `200 { "ok": true, "available": false, "reason": "not_configured" }`. If Langfuse fails, it returns `503 { "ok": false, "code": "PROVIDER_UNAVAILABLE", "message": "Performance data is unavailable" }` without exposing provider details.
+
+An available response includes current and previous totals (`turns`, `waitTimeP95Ms`, `totalTimeP95Ms`, `unansweredTurns`, `writeAttempts`, `writeFailures`, `feedbackCount`, `dislikeCount`, `dictationSessions`, `dictationPartialP95Ms`, `inputTokens`, `cachedInputTokens`, `totalCost`, `modelShare`, and `avgRounds`), a daily series, failing actions, error reasons, review turns, recent dislike comments, and `allEnvironments`. `modelShare` is an array of `{ "model", "count", "share" }`. Each review turn includes its `userId` hash; each dislike comment is `{ "userId", "comment", "at" }`, so the plugin can hide other users' content. The endpoint never returns message text, even when `AGENT_TELEMETRY_RECORD_CONTENT=true`.
+
+Only tool actions marked `effect=write` count as write attempts. Failures include failed or disallowed write tools and failed confirmations linked to those tools by `toolCallId`. An `agent-turn` with no close event after five minutes counts as `not_closed`. Review turns are limited to ten and sorted by severity, then newest first.
+
 #### `POST /v1/audio/transcriptions`
 
 Dictation. By default the gateway uses the user's own connected provider when it can transcribe audio (`openai`, `google`, `openrouter`) and falls back to local Parakeet TDT 0.6B v3 int8 with Silero VAD (`sherpa-onnx-node`), which needs no API key. Set `AGENT_STT_ENGINE=whisper` to use the existing Whisper engine instead. Anthropic has no audio input or speech-to-text API, so it never transcribes; with an Anthropic chat key the local model is used. Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
@@ -466,7 +478,7 @@ NODE_ENV=production node dist/server.js
 | `bun run format`        | Format repository files with Prettier.                                    |
 | `bun run format:check`  | Verify formatting without modifying files.                                |
 | `bun run test`          | Run the Vitest unit and route test suite.                                 |
-| `bun run test:coverage` | Run Vitest with v8 coverage enforcement (95% minimum across all metrics). |
+| `bun run test:coverage` | Run Vitest with v8 coverage enforcement (100% across all metrics).        |
 | `bun run keys:generate` | Generate a new RSA-2048 keypair, `keyFingerprint`, and bearer token.      |
 | `bun run deps:check`    | Verify all `package.json` dependency versions are pinned to exact semver. |
 

@@ -48,7 +48,7 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
 
 - `GET /v1/health`
   - Public (no Bearer token required).
-  - Response `200`: `{ ok: true, version: "0.5.0", keyFingerprint }`
+  - Response `200`: `{ ok: true, version: "0.6.0", keyFingerprint }`
 - `POST /v1/keys/test`
   - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
   - Request body: `{ provider, encryptedKey }` (`encryptedKey` is a base64-encoded RSA-OAEP ciphertext)
@@ -85,6 +85,14 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
 - `POST /v1/telemetry/scores`
   - Requires Bearer authentication and accepts `{ turnId, sessionId, userId, name: "user-feedback", value: 1 | -1, comment? }`; `comment` is at most 500 characters.
   - Creates a numeric Langfuse score attached to trace `turnId`. Success is `202 { ok: true }`, including when Langfuse is disabled; malformed JSON or failed validation returns `400 INVALID_REQUEST`.
+- `GET /v1/telemetry/performance?range=today|7d|30d|90d`
+  - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`. `range` defaults to `7d`; unknown values return `400 INVALID_REQUEST`.
+  - Reads Langfuse v4 in read-only mode with `GET /api/public/v2/metrics` (`observations` and `scores-numeric` views), `GET /api/public/v2/observations?fields=core,basic,time,usage,model,metadata`, and `GET /api/public/v3/scores?fields=details,subject`. Each Langfuse request has a 5-second timeout. When `LANGFUSE_ENVIRONMENT` is set, all requests filter to that environment; otherwise `allEnvironments` is `true`.
+  - Responses are cached in process memory for 60 seconds per range. The previous period has the same duration and ends at the start of the current period.
+  - When Langfuse is not configured, response `200` is `{ ok: true, available: false, reason: "not_configured" }`. On query failure, response `503` is `{ ok: false, code: "PROVIDER_UNAVAILABLE", message: "Performance data is unavailable" }` without internal details.
+  - Available response `200` has `{ ok: true, available: true, range, from, to, current, previous, daily, failingActions, errorReasons, reviewTurns, recentDislikeComments, allEnvironments }`. `current` and `previous` contain `turns`, `waitTimeP95Ms`, `totalTimeP95Ms`, `unansweredTurns`, `writeAttempts`, `writeFailures`, `feedbackCount`, `dislikeCount`, `dictationSessions`, `dictationPartialP95Ms`, `inputTokens`, `cachedInputTokens`, `totalCost`, `modelShare: [{ model, count, share }]`, and `avgRounds`. Each `daily` row contains `day`, `waitTimeP95Ms`, `totalTimeP95Ms`, `unansweredTurns`, `turns`, `totalCost`, `cachedInputTokens`, `inputTokens`, `dislikeCount`, `feedbackCount`, and `dictationPartialP95Ms`.
+  - `failingActions` contains `{ actionName, failures, attempts }`; `errorReasons` contains `{ errorCode, count }`; `reviewTurns` contains `{ turnId, sessionId?, userId, startedAt, reason, totalMs?, rounds?, comment? }`, with `reason` in `slow | error | dislike | many_rounds`; `recentDislikeComments` contains `{ userId, comment, at }`. `reviewTurns` has at most 10 entries sorted by severity (`error`, `dislike`, `slow`, `many_rounds`) then newest first.
+  - A turn with no close event after five minutes counts as `not_closed`; only tools marked `effect = write` count as write attempts, and failed confirmations count only when linked to such a tool by `toolCallId`. The response never includes message text, including when `AGENT_TELEMETRY_RECORD_CONTENT=true`. Explicit 👎 comments are included with their hashed `userId` for plugin-side privacy filtering.
 
 - `POST /v1/audio/transcriptions`
   - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
@@ -107,7 +115,7 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
 1. **Language**: All code, identifiers, comments, JSDoc, tests, and documentation must be written in clear English.
 2. **Exact dependency versions**: `bunfig.toml` sets `exact = true`. Never introduce `^` or `~` version ranges in `package.json`. Keep TypeScript below `6.1` (for `typescript-eslint` compatibility) and ESLint on `9.x`.
 3. **One responsibility per file**: Keep modules focused and well under 500 lines of code (excluding blank lines and comments; enforced by ESLint `max-lines`).
-4. **Sibling Vitest tests**: Every executable module in `src/` (except `src/server.ts`) must have a sibling `*.test.ts` file. Coverage thresholds are 95% minimum across lines, statements, functions, and branches (aim for 100%).
+4. **Sibling Vitest tests**: Every executable module in `src/` (except `src/server.ts`) must have a sibling `*.test.ts` file. Coverage thresholds are 100% across lines, statements, functions, and branches.
 5. **Security**: Never log or return decrypted API keys, private keys, or bearer tokens.
 6. **Git workflow**: Never push directly to `main`. Work on feature branches and open pull requests.
 
