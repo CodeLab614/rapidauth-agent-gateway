@@ -35,6 +35,49 @@ describe('telemetry request schemas', () => {
     ).toHaveLength(3);
   });
 
+  it('accepts optional performance fields and rejects invalid values', () => {
+    const baseTool = {
+      type: 'tool',
+      toolCallId: 'call-1',
+      actionName: 'users.list',
+      startedAt: '2026-11-30T12:00:00.000Z',
+      durationMs: 12,
+      outcome: 'executed',
+    };
+    const baseTurn = { type: 'turn', totalMs: 100, rounds: 2, toolCalls: 1, aborted: false };
+
+    expect(
+      telemetryEventsRequestSchema.parse({
+        ...base,
+        events: [
+          { ...baseTool, effect: 'read' },
+          { ...baseTurn, firstTextMs: 0 },
+        ],
+      }).events,
+    ).toMatchObject([{ effect: 'read' }, { firstTextMs: 0 }]);
+    expect(
+      telemetryEventsRequestSchema.parse({ ...base, events: [baseTool, baseTurn] }).events,
+    ).toHaveLength(2);
+    expect(
+      telemetryEventsRequestSchema.safeParse({
+        ...base,
+        events: [{ ...baseTool, effect: 'other' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      telemetryEventsRequestSchema.safeParse({
+        ...base,
+        events: [{ ...baseTurn, firstTextMs: -1 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      telemetryEventsRequestSchema.safeParse({
+        ...base,
+        events: [{ ...baseTurn, firstTextMs: 1.5 }],
+      }).success,
+    ).toBe(false);
+  });
+
   it('rejects more than fifty events and tool content fields', () => {
     const event = {
       type: 'tool',

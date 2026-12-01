@@ -214,12 +214,17 @@ export function createDictationSessions(options: DictationSessionsOptions): Dict
         } else if (update.open.length - session.lastPartialSamples >= PARTIAL_GROWTH_SAMPLES) {
           const startedAt = monotonicNow();
           const result = await options.engine.transcribeSegment(update.open);
-          const latencyMs = Math.max(0, monotonicNow() - startedAt);
+          const latencyMs = Math.round(Math.max(0, monotonicNow() - startedAt));
           session.partialLatencyTotalMs += latencyMs;
           session.partialLatencyCount += 1;
           session.partialLatencyMaxMs = Math.max(session.partialLatencyMaxMs, latencyMs);
           session.partial = result.text.trim();
           session.lastPartialSamples = update.open.length;
+          try {
+            session.telemetry?.partial(latencyMs);
+          } catch {
+            // Telemetry failures never affect a dictation response.
+          }
         }
         return { ok: true, seq, partial: session.partial, finals };
       });

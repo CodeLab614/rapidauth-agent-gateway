@@ -1,6 +1,7 @@
 import { vi } from 'vitest';
 
 import type { TelemetryEventsRequest } from '../telemetry/contract';
+import { createTelemetryService } from '../telemetry/telemetry';
 import type {
   ChatTelemetryObservation,
   TelemetryDependencies,
@@ -72,6 +73,20 @@ export function makeTelemetryDependencies() {
   };
 
   return { dependencies, calls, order, rootSpan, generation, getSdkOptions: () => sdkOptions };
+}
+
+/** Builds a configured telemetry service with local Langfuse doubles. */
+export function makeEnabledTelemetry() {
+  const fixture = makeTelemetryDependencies();
+  const telemetry = createTelemetryService(
+    {
+      langfuseBaseUrl: 'https://langfuse.example.test',
+      langfusePublicKey: 'public-key',
+      langfuseSecretKey: 'secret-key',
+    },
+    fixture.dependencies,
+  );
+  return { ...fixture, telemetry };
 }
 
 // Builds a minimal enabled telemetry service for streamed chat tests.
