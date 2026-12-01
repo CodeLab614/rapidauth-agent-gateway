@@ -10,6 +10,7 @@ import type { cloudTranscribe, CloudModelDefaults } from './stt/cloud-transcribe
 import type { Transcriber } from './stt/transcriber';
 import type { ParakeetEngine } from './stt/parakeet-engine';
 import type { TelemetryService } from './telemetry/telemetry';
+import type { LangfuseQueryOptions } from './telemetry/langfuse-query';
 
 // Configuration options required to initialize the gateway Hono application.
 export interface GatewayAppOptions {
@@ -29,6 +30,7 @@ export interface GatewayAppOptions {
   sttMaxSessions?: number;
   parakeetEngine?: Pick<ParakeetEngine, 'createSegmenter' | 'transcribeSegment'>;
   telemetryService?: TelemetryService;
+  langfuse?: Omit<LangfuseQueryOptions, 'fetchFn'>;
 }
 
 /**

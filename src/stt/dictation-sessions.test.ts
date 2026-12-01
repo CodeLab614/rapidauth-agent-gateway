@@ -126,7 +126,8 @@ describe('dictation session manager', () => {
   it('records hashed identity, audio totals, provisional latency, and the finished outcome', async () => {
     const { engine, getSegmenters } = createEngine();
     const finishTelemetry = vi.fn();
-    const beginDictation = vi.fn(() => ({ finish: finishTelemetry }));
+    const partialTelemetry = vi.fn();
+    const beginDictation = vi.fn(() => ({ finish: finishTelemetry, partial: partialTelemetry }));
     const monotonicTimes = [100, 124];
     const sessions = createDictationSessions({
       engine,
@@ -157,6 +158,7 @@ describe('dictation session manager', () => {
       result: 'finished',
       text: '',
     });
+    expect(partialTelemetry).toHaveBeenCalledWith(24);
   });
 
   it('records cancelled and expired session outcomes without retaining audio', async () => {
@@ -226,6 +228,7 @@ describe('dictation session manager', () => {
       now: () => 0,
       telemetry: {
         beginDictation: vi.fn(() => ({
+          partial: vi.fn(),
           finish: () => {
             throw new Error('telemetry export failed');
           },

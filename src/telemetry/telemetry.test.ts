@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createTelemetryService } from './telemetry';
 import {
   makeTelemetryDependencies as makeDependencies,
+  makeEnabledTelemetry,
   makeToolEvent,
 } from '../testing/telemetry-fixtures';
 
@@ -73,7 +74,7 @@ describe('createTelemetryService', () => {
     expect(getSdkOptions()?.resourceDetectors).toEqual([]);
     expect(getSdkOptions()?.resource.attributes).toEqual({
       'service.name': 'rapidauth-agent-gateway',
-      'service.version': '0.5.0',
+      'service.version': '0.6.0',
     });
 
     const observation = telemetry.beginChat({
@@ -161,6 +162,7 @@ describe('createTelemetryService', () => {
         langfuseBaseUrl: 'https://langfuse.example.test',
         langfusePublicKey: 'public-key',
         langfuseSecretKey: 'secret-key',
+        langfuseEnvironment: 'production',
         telemetryRecordContent: true,
       },
       dependencies,
@@ -192,7 +194,7 @@ describe('createTelemetryService', () => {
         provider: 'openai',
         model: 'gpt-4.1',
         pluginVersion: '0.8.0',
-        gatewayVersion: '0.5.0',
+        gatewayVersion: '0.6.0',
         locale: 'es-MX',
         round: 0,
         sessionId: turn.sessionId,
@@ -202,19 +204,70 @@ describe('createTelemetryService', () => {
         durationMs: 12,
       },
     });
-    expect(calls[2]?.options).toMatchObject({ startTime: new Date('2026-11-30T12:00:00.000Z') });
     expect(rootSpan.update).toHaveBeenCalledWith({
       metadata: expect.objectContaining({ totalMs: 100, rounds: 2, toolCalls: 2, aborted: false }),
     });
-    expect(rootSpan.end).toHaveBeenCalledOnce();
+    telemetry.recordEvents({
+      ...turn,
+      events: [
+        { type: 'turn', totalMs: 0, rounds: 0, toolCalls: 0, aborted: false, firstTextMs: 0 },
+      ],
+    });
     telemetry.recordEvents({
       ...turn,
       events: [makeToolEvent('call-3', 'late', 1, 'failed')],
     });
   });
 
+  it('uses event durations and closes the turn with real error and effect metadata', () => {
+    const { calls, rootSpan, generation, telemetry } = makeEnabledTelemetry();
+    telemetry.beginChat({ telemetry: { ...turn, round: 0 }, provider: 'openai', model: 'gpt-4.1' });
+    telemetry.recordEvents({
+      ...turn,
+      events: [
+        { ...makeToolEvent('call-1', 'users.update', 250, 'failed'), effect: 'write' },
+        makeToolEvent('call-2', 'users.delete', 40, 'not_allowed'),
+        {
+          type: 'confirmation',
+          toolCallId: 'call-3',
+          actionName: 'users.delete',
+          outcome: 'failed',
+          decidedAt: '2026-11-30T12:00:01.000Z',
+        },
+        { type: 'turn', totalMs: 100, rounds: 1, toolCalls: 3, aborted: true, firstTextMs: 35 },
+      ],
+    });
+
+    const rootStart = calls[0]?.options as { startTime?: Date };
+    expect(rootStart.startTime).toBeInstanceOf(Date);
+    expect(rootSpan.end).toHaveBeenCalledWith(new Date(rootStart.startTime!.getTime() + 100));
+    expect(rootSpan.update).toHaveBeenCalledWith({
+      level: 'ERROR',
+      metadata: expect.objectContaining({ closed: true, aborted: true, totalMs: 100 }),
+    });
+    expect(calls[2]?.attributes).toMatchObject({
+      level: 'ERROR',
+      metadata: { effect: 'write', durationMs: 250 },
+    });
+    expect(calls[3]?.attributes).toMatchObject({ level: 'ERROR' });
+    expect(calls[4]?.attributes).toMatchObject({ level: 'ERROR' });
+    const toolStart = (calls[2]?.options as { startTime: Date }).startTime;
+    expect(generation.end).toHaveBeenNthCalledWith(1, new Date(toolStart.getTime() + 250));
+    expect(calls[5]?.name).toBe('turn:first-text');
+    const firstTextStart = (calls[0]?.options as { startTime: Date }).startTime;
+    expect(calls[5]?.options).toMatchObject({
+      asType: 'span',
+      startTime: firstTextStart,
+      parentSpanContext: expect.objectContaining({
+        traceId: turn.turnId,
+        spanId: createHash('sha256').update(`agent-turn:${turn.turnId}`).digest('hex').slice(0, 16),
+      }),
+    });
+    expect(generation.end).toHaveBeenNthCalledWith(4, new Date(firstTextStart.getTime() + 35));
+  });
+
   it('records dictation metrics and includes text only when content recording is enabled', () => {
-    const { dependencies, calls, rootSpan } = makeDependencies();
+    const { dependencies, calls, rootSpan, generation } = makeDependencies();
     const telemetry = createTelemetryService(
       {
         langfuseBaseUrl: 'https://langfuse.example.test',
@@ -225,6 +278,7 @@ describe('createTelemetryService', () => {
       dependencies,
     );
     const dictation = telemetry.beginDictation('session-id', 'b'.repeat(64));
+    dictation?.partial(24);
     dictation?.finish({
       audioDurationSeconds: 3.25,
       chunkCount: 4,
@@ -235,13 +289,19 @@ describe('createTelemetryService', () => {
       text: 'private transcript',
     });
 
+    expect(calls.map(({ name }) => name)).toEqual(['dictation-session', 'dictation:partial']);
+    expect(calls[1]?.attributes).toMatchObject({
+      metadata: { sessionId: 'session-id', latencyMs: 24 },
+    });
+    const partialStart = (calls[1]?.options as { startTime: Date }).startTime;
+    expect(generation.end).toHaveBeenCalledWith(new Date(partialStart.getTime() + 24));
     expect(calls[0]?.name).toBe('dictation-session');
     expect(dependencies.propagateAttributes).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: 'session-id',
         userId: 'b'.repeat(64),
         environment: 'production',
-        tags: ['gatewayVersion:0.5.0'],
+        tags: ['gatewayVersion:0.6.0'],
       }),
       expect.any(Function),
     );
@@ -249,14 +309,14 @@ describe('createTelemetryService', () => {
       metadata: {
         sessionId: 'session-id',
         userId: 'b'.repeat(64),
-        gatewayVersion: '0.5.0',
+        gatewayVersion: '0.6.0',
       },
     });
     expect(rootSpan.update).toHaveBeenCalledWith({
       metadata: {
         sessionId: 'session-id',
         userId: 'b'.repeat(64),
-        gatewayVersion: '0.5.0',
+        gatewayVersion: '0.6.0',
         audioDurationSeconds: 3.25,
         chunkCount: 4,
         partialLatencyAverageMs: 14,
@@ -268,6 +328,11 @@ describe('createTelemetryService', () => {
     expect(JSON.stringify(vi.mocked(rootSpan.update).mock.calls)).not.toContain(
       'private transcript',
     );
+    vi.mocked(generation.end).mockImplementationOnce(() => {
+      throw new Error('partial export failed');
+    });
+    expect(() => dictation?.partial(2)).not.toThrow();
+    expect(dependencies.warn).toHaveBeenCalledWith('Langfuse dictation failed (Error)');
   });
 
   it('records dictation transcript text only when content recording is enabled', () => {
@@ -302,7 +367,6 @@ describe('createTelemetryService', () => {
         langfuseBaseUrl: 'https://langfuse.example.test',
         langfusePublicKey: 'public-key',
         langfuseSecretKey: 'secret-key',
-        langfuseEnvironment: 'production',
       },
       dependencies,
     );
@@ -341,7 +405,9 @@ describe('createTelemetryService', () => {
     telemetry.recordEvents({
       ...turn,
       turnId: 'b'.repeat(32),
-      events: [{ type: 'turn', totalMs: 0, rounds: 0, toolCalls: 0, aborted: false }],
+      events: [
+        { type: 'turn', totalMs: 0, rounds: 0, toolCalls: 0, aborted: false, firstTextMs: 0 },
+      ],
     });
     vi.mocked(dependencies.startObservation)
       .mockImplementationOnce(() => {

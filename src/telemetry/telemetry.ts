@@ -58,6 +58,8 @@ export interface DictationTelemetryResult {
 
 // Active Langfuse trace for one live dictation session.
 export interface DictationTelemetryObservation {
+  // Records one provisional transcript update as a duration observation.
+  partial(latencyMs: number): void;
   finish(result: DictationTelemetryResult): void;
 }
 
@@ -257,6 +259,8 @@ export function createTelemetryService(
 
   const turnRoots = new Map<string, LangfuseSpan>();
   const turnAttributes = new Map<string, ReturnType<typeof buildPropagationAttributes>>();
+  // Captures each turn's origin so its end time reflects the reported duration.
+  const turnStartedAt = new Map<string, Date>();
   const warnedAt = new Map<string, number>();
   const warnFailure = (operation: string, error: unknown) => {
     const code = safeErrorCode(error);
@@ -288,11 +292,43 @@ export function createTelemetryService(
           };
           if (event.type === 'turn') {
             const root = turnRoots.get(params.turnId);
+            const startedAt = turnStartedAt.get(params.turnId) ?? new Date();
+            if (event.firstTextMs !== undefined) {
+              const observation = dependencies.propagateAttributes(
+                turnAttributes.get(params.turnId) ?? {
+                  traceName: 'agent-turn',
+                  sessionId: params.sessionId,
+                  userId: params.userId,
+                  tags: [`gatewayVersion:${GATEWAY_VERSION}`],
+                  metadata: commonMetadata,
+                  ...(env.langfuseEnvironment ? { environment: env.langfuseEnvironment } : {}),
+                },
+                () =>
+                  dependencies.startObservation(
+                    'turn:first-text',
+                    { metadata: { ...commonMetadata, firstTextMs: event.firstTextMs } },
+                    {
+                      asType: 'span',
+                      startTime: startedAt,
+                      parentSpanContext: {
+                        traceId: params.turnId,
+                        spanId: deterministicTurnSpanId(params.turnId),
+                        traceFlags: 1,
+                      },
+                    },
+                  ),
+              );
+              observation.end(new Date(startedAt.getTime() + event.firstTextMs));
+            }
             if (root) {
-              root.update({ metadata: { ...commonMetadata, ...event } });
-              root.end();
+              root.update({
+                ...(event.aborted || event.errorCode ? { level: 'ERROR' } : {}),
+                metadata: { ...commonMetadata, ...event, closed: true },
+              });
+              root.end(new Date(startedAt.getTime() + event.totalMs));
               turnRoots.delete(params.turnId);
               turnAttributes.delete(params.turnId);
+              turnStartedAt.delete(params.turnId);
             }
             continue;
           }
@@ -317,7 +353,9 @@ export function createTelemetryService(
                   toolCallId: event.toolCallId,
                   outcome: event.outcome,
                   ...(event.type === 'tool' ? { durationMs: event.durationMs } : {}),
+                  ...(event.type === 'tool' && event.effect ? { effect: event.effect } : {}),
                 },
+                ...(['failed', 'not_allowed'].includes(event.outcome) ? { level: 'ERROR' } : {}),
               },
               {
                 startTime: new Date(startedAt),
@@ -329,7 +367,9 @@ export function createTelemetryService(
               },
             ),
           );
-          observation.end();
+          // Confirmation observations are instant; tools use their reported duration.
+          const durationMs = event.type === 'tool' ? event.durationMs : 0;
+          observation.end(new Date(new Date(startedAt).getTime() + durationMs));
         } catch (error) {
           // Telemetry failures never affect the plugin's turn completion.
           warnFailure('events', error);
@@ -343,6 +383,8 @@ export function createTelemetryService(
       try {
         const traceId = randomBytes(16).toString('hex');
         const metadata = { sessionId, userId, gatewayVersion: GATEWAY_VERSION };
+        // Retains the session root's parent ID for its partial observations.
+        const spanId = dependencies.createSpanId();
         const span = dependencies.propagateAttributes(
           {
             traceName: 'dictation-session',
@@ -359,13 +401,29 @@ export function createTelemetryService(
               {
                 parentSpanContext: {
                   traceId,
-                  spanId: dependencies.createSpanId(),
+                  spanId,
                   traceFlags: 1,
                 },
               },
             ),
         );
         return {
+          partial(latencyMs) {
+            try {
+              const durationMs = Math.round(latencyMs);
+              const startTime = new Date();
+              const observation = dependencies.runWithSpan(span, () =>
+                dependencies.startObservation(
+                  'dictation:partial',
+                  { metadata: { ...metadata, latencyMs: durationMs } },
+                  { asType: 'span', startTime },
+                ),
+              );
+              observation.end(new Date(startTime.getTime() + durationMs));
+            } catch (error) {
+              warnFailure('dictation', error);
+            }
+          },
           finish(result) {
             try {
               span.update({
@@ -401,11 +459,17 @@ export function createTelemetryService(
         turnAttributes.set(traceId, traceAttributes);
         let root = turnRoots.get(traceId);
         if (!root && params.telemetry.round === 0) {
+          const startedAt = new Date();
+          turnStartedAt.set(traceId, startedAt);
           idGenerator.setNextTraceId(traceId);
           idGenerator.setNextSpanId(rootSpanId);
           root = context.with(ROOT_CONTEXT, () =>
             dependencies.propagateAttributes(traceAttributes, () =>
-              dependencies.startObservation('agent-turn', { metadata: traceAttributes.metadata }),
+              dependencies.startObservation(
+                'agent-turn',
+                { metadata: traceAttributes.metadata },
+                { startTime: startedAt },
+              ),
             ),
           ) as LangfuseSpan;
           turnRoots.set(traceId, root);
@@ -459,6 +523,7 @@ export function createTelemetryService(
       } catch (error) {
         turnRoots.delete(traceId);
         turnAttributes.delete(traceId);
+        turnStartedAt.delete(traceId);
         warnFailure('chat', error);
         return undefined;
       }

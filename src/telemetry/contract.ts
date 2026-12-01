@@ -18,6 +18,7 @@ const toolTelemetryEventSchema = z
     actionName: z.string().min(1).max(128),
     startedAt: z.iso.datetime(),
     durationMs: z.number().nonnegative().finite(),
+    effect: z.enum(['read', 'write']).optional(),
     outcome: z.enum(['executed', 'failed', 'confirmation_required', 'card_opened', 'not_allowed']),
   })
   .strict();
@@ -41,6 +42,7 @@ const turnTelemetryEventSchema = z
     rounds: z.number().int().nonnegative(),
     toolCalls: z.number().int().nonnegative(),
     aborted: z.boolean(),
+    firstTextMs: z.number().int().nonnegative().optional(),
     errorCode: z.string().min(1).max(128).optional(),
   })
   .strict();
