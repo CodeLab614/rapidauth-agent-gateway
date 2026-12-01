@@ -1,3 +1,4 @@
+import { aggregatePerformance, buildDailyPerformance } from './performance-aggregate';
 import type {
   LangfuseObservation,
   LangfusePerformanceData,
@@ -24,9 +25,9 @@ export interface PerformanceTotals {
   dictationSessions: number;
   dictationPartialP95Ms: number;
   inputTokens: number;
-  cachedInputTokens: number;
+  cachedInputTokens: number | null;
   totalCost: number;
-  modelShare: Array<{ model: string; count: number; share: number }>;
+  modelShare: number;
   avgRounds: number;
 }
 
@@ -38,7 +39,7 @@ export interface PerformanceDay {
   unansweredTurns: number;
   turns: number;
   totalCost: number;
-  cachedInputTokens: number;
+  cachedInputTokens: number | null;
   inputTokens: number;
   dislikeCount: number;
   feedbackCount: number;
@@ -48,7 +49,7 @@ export interface PerformanceDay {
 // Review item from one problematic user turn.
 export interface ReviewTurn {
   turnId: string;
-  sessionId?: string;
+  sessionId: string;
   userId: string;
   startedAt: string;
   reason: 'slow' | 'error' | 'dislike' | 'many_rounds';
@@ -116,8 +117,8 @@ export async function buildPerformanceResponse(
     options.query(currentWindow.from, currentWindow.to),
     options.query(previousWindow.from, previousWindow.to),
   ]);
-  const current = aggregate(currentData, options.now, currentWindow);
-  const previous = aggregate(previousData, options.now, previousWindow);
+  const current = aggregatePerformance(currentData, currentWindow);
+  const previous = aggregatePerformance(previousData, previousWindow);
   return {
     ok: true,
     available: true,
@@ -126,128 +127,12 @@ export async function buildPerformanceResponse(
     to: currentWindow.to.toISOString(),
     current,
     previous,
-    daily: buildDaily(currentData, currentWindow),
+    daily: buildDailyPerformance(currentData, currentWindow),
     failingActions: getFailingActions(currentData.observations),
     errorReasons: getErrorReasons(currentData.observations, options.now),
     reviewTurns: getReviewTurns(currentData.observations, currentData.scores, options.now),
     recentDislikeComments: getRecentComments(currentData.scores, currentData.observations),
     allEnvironments: options.environment === undefined,
-  };
-}
-
-function aggregate(
-  data: LangfusePerformanceData,
-  now: Date,
-  interval: PerformanceInterval,
-): PerformanceTotals {
-  const turns = data.observations.filter((item) => item.name === 'agent-turn');
-  const generations = data.observations.filter((item) => item.name?.startsWith('chat '));
-  const scores = feedbackScores(data.scores, interval);
-  const failedChanges = getWriteCounts(data.observations);
-  const inputTokens = sumUsage(generations, ['input', 'input_tokens']);
-  const cachedInputTokens = sumUsage(generations, ['input_cached_tokens', 'cachedInputTokens']);
-  return {
-    turns: metricNumber(data.metrics, 'turns', 'count_count') ?? turns.length,
-    waitTimeP95Ms:
-      metricDuration(data.metrics, 'waitTimeP95Ms', 'p95_latency') ??
-      percentile(
-        data.observations.filter((item) => item.name === 'turn:first-text').map(durationMs),
-      ),
-    totalTimeP95Ms:
-      metricDuration(data.metrics, 'totalTimeP95Ms', 'p95_latency') ??
-      percentile(turns.map((item) => durationMs(item))),
-    unansweredTurns: getErrorReasons(data.observations, now).reduce(
-      (sum, item) => sum + item.count,
-      0,
-    ),
-    writeAttempts: failedChanges.attempts,
-    writeFailures: failedChanges.failures,
-    feedbackCount: metricNumber(data.metrics, 'feedbackCount', 'count_count') ?? scores.length,
-    dislikeCount:
-      metricNumber(data.metrics, 'dislikeCount', 'count_count') ??
-      scores.filter((item) => item.value === -1).length,
-    dictationSessions: data.observations.filter((item) => item.name === 'dictation-session').length,
-    dictationPartialP95Ms:
-      metricDuration(data.metrics, 'dictationPartialP95Ms', 'p95_latency') ??
-      percentile(
-        data.observations.filter((item) => item.name === 'dictation:partial').map(durationMs),
-      ),
-    inputTokens: metricNumber(data.metrics, 'inputTokens', 'sum_inputTokens') ?? inputTokens,
-    cachedInputTokens,
-    totalCost: metricNumber(data.metrics, 'totalCost', 'sum_totalCost') ?? sumCost(generations),
-    modelShare: getModelShare(generations),
-    avgRounds:
-      turns.length === 0
-        ? 0
-        : turns.reduce((total, item) => total + metadataNumber(item, 'rounds'), 0) / turns.length,
-  };
-}
-
-function buildDaily(
-  data: LangfusePerformanceData,
-  interval: PerformanceInterval,
-): PerformanceDay[] {
-  const days: PerformanceDay[] = [];
-  const firstDay = new Date(interval.from);
-  firstDay.setUTCHours(0, 0, 0, 0);
-  for (const cursor = firstDay; cursor < interval.to; cursor.setUTCDate(cursor.getUTCDate() + 1)) {
-    const day = cursor.toISOString().slice(0, 10);
-    const rows = data.observations.filter((item) => item.startTime?.startsWith(day));
-    const turns = rows.filter((item) => item.name === 'agent-turn');
-    const generations = rows.filter((item) => item.name?.startsWith('chat '));
-    const dayScores = data.scores.filter(
-      (item) => item.timestamp?.startsWith(day) && item.name === 'user-feedback',
-    );
-    days.push({
-      day,
-      waitTimeP95Ms:
-        metricDailyDuration(data.metrics, 'waitTimeP95Ms', day, 'p95_latency') ??
-        percentile(rows.filter((item) => item.name === 'turn:first-text').map(durationMs)),
-      totalTimeP95Ms:
-        metricDailyDuration(data.metrics, 'totalTimeP95Ms', day, 'p95_latency') ??
-        percentile(turns.map(durationMs)),
-      unansweredTurns: getErrorReasons(rows, interval.to).reduce(
-        (sum, item) => sum + item.count,
-        0,
-      ),
-      turns: turns.length,
-      totalCost:
-        metricDailyNumber(data.metrics, 'totalCost', day, 'sum_totalCost') ?? sumCost(generations),
-      cachedInputTokens: sumUsage(generations, ['input_cached_tokens', 'cachedInputTokens']),
-      inputTokens:
-        metricDailyNumber(data.metrics, 'inputTokens', day, 'sum_inputTokens') ??
-        sumUsage(generations, ['input', 'input_tokens']),
-      dislikeCount:
-        metricDailyNumber(data.metrics, 'dislikeCount', day, 'count_count') ??
-        dayScores.filter((item) => item.value === -1).length,
-      feedbackCount:
-        metricDailyNumber(data.metrics, 'feedbackCount', day, 'count_count') ?? dayScores.length,
-      dictationPartialP95Ms:
-        metricDailyDuration(data.metrics, 'dictationPartialP95Ms', day, 'p95_latency') ??
-        percentile(rows.filter((item) => item.name === 'dictation:partial').map(durationMs)),
-    });
-  }
-  return days;
-}
-
-function getWriteCounts(observations: LangfuseObservation[]) {
-  const writes = observations.filter(
-    (item) => item.name?.startsWith('tool:') && item.metadata?.effect === 'write',
-  );
-  const writeCallIds = new Set(
-    writes
-      .map((item) => stringValue(item.metadata?.toolCallId))
-      .filter((id): id is string => id !== undefined),
-  );
-  const failedConfirmations = observations.filter(
-    (item) =>
-      item.name?.startsWith('confirmation:') &&
-      item.metadata?.outcome === 'failed' &&
-      writeCallIds.has(stringValue(item.metadata?.toolCallId) ?? ''),
-  );
-  return {
-    attempts: writes.length,
-    failures: writes.filter((item) => isFailure(item)).length + failedConfirmations.length,
   };
 }
 
@@ -309,7 +194,9 @@ function getReviewTurns(
   scores: LangfuseScore[],
   now: Date,
 ): ReviewTurn[] {
-  const negatives = feedbackScores(scores).filter((item) => item.value === -1);
+  const negatives = scores.filter(
+    (item) => item.name === 'user-feedback' && typeof item.value === 'number' && item.value === -1,
+  );
   return observations
     .filter((item) => item.name === 'agent-turn' && item.traceId)
     .map((item): ReviewTurn | undefined => {
@@ -333,7 +220,7 @@ function getReviewTurns(
       if (!reason) return undefined;
       return {
         turnId: item.traceId!,
-        ...(item.sessionId ? { sessionId: item.sessionId } : {}),
+        sessionId: item.sessionId ?? '',
         userId: item.userId ?? '',
         startedAt: item.startTime ?? '',
         reason,
@@ -374,93 +261,19 @@ function getRecentComments(scores: LangfuseScore[], observations: LangfuseObserv
   return result;
 }
 
+// Keeps valid numeric user-feedback scores for comment reporting.
+function feedbackScores(scores: LangfuseScore[]): LangfuseScore[] {
+  return scores.filter((item) => item.name === 'user-feedback' && typeof item.value === 'number');
+}
+
 function compareScoreTimestamps(a: LangfuseScore, b: LangfuseScore): number {
   const aTimestamp = a.timestamp ?? '';
   const bTimestamp = b.timestamp ?? '';
   return bTimestamp.localeCompare(aTimestamp);
 }
 
-function feedbackScores(scores: LangfuseScore[], interval?: PerformanceInterval): LangfuseScore[] {
-  return scores.filter(
-    (item) =>
-      item.name === 'user-feedback' &&
-      typeof item.value === 'number' &&
-      (!interval ||
-        (item.timestamp !== undefined &&
-          item.timestamp >= interval.from.toISOString() &&
-          item.timestamp <= interval.to.toISOString())),
-  );
-}
-
-function percentile(values: number[]): number {
-  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
-  if (sorted.length === 0) return 0;
-  return sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)]!;
-}
-
 function rangeDays(range: PerformanceRange): number {
   return range === '7d' ? 7 : range === '30d' ? 30 : 90;
-}
-
-function metricNumber(
-  metrics: Record<string, unknown>,
-  name: string,
-  field: string,
-): number | undefined {
-  const rows = metrics[name];
-  if (!Array.isArray(rows) || rows.length === 0 || !isRecord(rows[0])) return undefined;
-  return numberValue(rows[0][field]);
-}
-
-function metricDailyNumber(
-  metrics: Record<string, unknown>,
-  name: string,
-  day: string,
-  field: string,
-): number | undefined {
-  const rows = metrics[`daily:${name}`];
-  if (!Array.isArray(rows)) return undefined;
-  const match = rows.find((row) => isRecord(row) && row.time_dimension === day);
-  return isRecord(match) ? numberValue(match[field]) : undefined;
-}
-
-function metricDuration(
-  metrics: Record<string, unknown>,
-  name: string,
-  field: string,
-): number | undefined {
-  const value = metricNumber(metrics, name, field);
-  return value === undefined ? undefined : value * 1000;
-}
-
-function metricDailyDuration(
-  metrics: Record<string, unknown>,
-  name: string,
-  day: string,
-  field: string,
-): number | undefined {
-  const value = metricDailyNumber(metrics, name, day, field);
-  return value === undefined ? undefined : value * 1000;
-}
-
-function sumUsage(observations: LangfuseObservation[], keys: string[]): number {
-  return observations.reduce(
-    (total, item) =>
-      total + keys.reduce((value, key) => value + (numberValue(item.usageDetails?.[key]) ?? 0), 0),
-    0,
-  );
-}
-
-function sumCost(observations: LangfuseObservation[]): number {
-  return observations.reduce((total, item) => total + (numberValue(item.totalCost) ?? 0), 0);
-}
-
-function getModelShare(observations: LangfuseObservation[]) {
-  const counts = new Map<string, number>();
-  for (const item of observations)
-    if (item.model) counts.set(item.model, (counts.get(item.model) ?? 0) + 1);
-  const total = [...counts.values()].reduce((sum, count) => sum + count, 0);
-  return [...counts].map(([model, count]) => ({ model, count, share: count / total }));
 }
 
 function durationMs(item: LangfuseObservation): number {
@@ -492,8 +305,4 @@ function numberValue(value: unknown): number | undefined {
 
 function stringValue(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

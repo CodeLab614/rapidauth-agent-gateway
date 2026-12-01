@@ -46,6 +46,73 @@ describe('Langfuse query client', () => {
       );
     expect(scoreMetric).toContain('"type":"number"');
     expect(result.metrics.feedbackCount).toEqual([{ count_count: 2 }]);
+    const metricQueries = fetchFn.mock.calls
+      .map(([input]) => new URL(String(input)).searchParams.get('query'))
+      .filter((query): query is string => query !== null)
+      .map(
+        (query) => JSON.parse(query) as { metrics: Array<{ measure: string }>; filters: unknown[] },
+      );
+    expect(metricQueries.some((query) => query.metrics[0]?.measure === 'usageByType')).toBe(true);
+    expect(
+      metricQueries.some((query) =>
+        query.filters.some((filter) => JSON.stringify(filter).includes('contains')),
+      ),
+    ).toBe(true);
+  });
+
+  it('paginates metadata observations with a bounded cursor walk', async () => {
+    const cursors: Array<string | undefined> = [];
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/observations')) {
+        const cursor = url.searchParams.get('cursor') ?? undefined;
+        cursors.push(cursor);
+        return new Response(
+          JSON.stringify({
+            data: [{ id: cursor ? 'second' : 'first' }],
+            meta: cursor ? { cursor: null } : { cursor: 'next-page' },
+          }),
+        );
+      }
+      if (url.pathname.endsWith('/scores')) return new Response(JSON.stringify({ data: [] }));
+      return new Response(JSON.stringify({ data: [] }));
+    });
+    const client = createLangfuseQueryClient({
+      baseUrl: 'http://localhost:3100',
+      publicKey: 'public',
+      secretKey: 'secret',
+      fetchFn,
+    });
+
+    const result = await client.read({
+      from: new Date('2026-11-01T00:00:00.000Z'),
+      to: new Date('2026-11-08T00:00:00.000Z'),
+    });
+
+    expect(cursors).toEqual([undefined, 'next-page']);
+    expect(result.observations.map((item) => item.id)).toEqual(['first', 'second']);
+  });
+
+  it('handles non-object metric and observation responses as empty data', async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      return new Response(url.pathname.endsWith('/scores') ? '{}' : 'null');
+    });
+    const client = createLangfuseQueryClient({
+      baseUrl: 'http://localhost:3100',
+      publicKey: 'public',
+      secretKey: 'secret',
+      fetchFn,
+    });
+
+    const result = await client.read({
+      from: new Date('2026-11-01T00:00:00.000Z'),
+      to: new Date('2026-11-08T00:00:00.000Z'),
+    });
+
+    expect(result.observations).toEqual([]);
+    expect(result.scores).toEqual([]);
+    expect(result.metrics.turns).toBeUndefined();
   });
 
   it('fails with a timeout error when a Langfuse request rejects', async () => {
@@ -84,10 +151,7 @@ describe('Langfuse query client', () => {
       secretKey: 'secret',
       fetchFn: vi
         .fn<typeof fetch>()
-        .mockImplementation(
-          async (input) =>
-            new Response(String(input).includes('/metrics?') ? 'null' : 'null', { status: 200 }),
-        ),
+        .mockImplementation(async () => new Response('{}', { status: 200 })),
     });
     const result = await malformedClient.read({
       from: new Date('2026-11-01T00:00:00.000Z'),

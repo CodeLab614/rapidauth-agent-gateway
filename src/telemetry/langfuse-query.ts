@@ -51,6 +51,12 @@ interface MetricSpec {
   extraFilter?: { column: string; operator: string; value: string | number; type: string };
 }
 
+// Bounds metadata-only calculations where Metrics API has no metadata dimensions.
+const MAX_OBSERVATION_ROWS = 5_000;
+
+// Uses the largest v2 observations page supported by Langfuse.
+const OBSERVATION_PAGE_SIZE = 1_000;
+
 // Settings required by the direct, read-only Langfuse client.
 export interface LangfuseQueryOptions {
   baseUrl: string;
@@ -70,10 +76,29 @@ export interface LangfuseQueryClient {
 const METRICS: MetricSpec[] = [
   { key: 'turns', measure: 'count', aggregation: 'count', filter: filter('name', 'agent-turn') },
   {
+    key: 'roundCount',
+    measure: 'count',
+    aggregation: 'count',
+    filter: { column: 'name', operator: 'contains', value: 'chat-round-', type: 'string' },
+  },
+  {
     key: 'totalTimeP95Ms',
     measure: 'latency',
     aggregation: 'p95',
     filter: filter('name', 'agent-turn'),
+  },
+  {
+    key: 'turnTimeMs',
+    measure: 'latency',
+    aggregation: 'sum',
+    filter: filter('name', 'agent-turn'),
+  },
+  {
+    key: 'modelTimeMs',
+    measure: 'latency',
+    aggregation: 'sum',
+    filter: filter('type', 'GENERATION'),
+    extraFilter: { column: 'name', operator: 'contains', value: 'chat ', type: 'string' },
   },
   {
     key: 'waitTimeP95Ms',
@@ -98,6 +123,25 @@ const METRICS: MetricSpec[] = [
     measure: 'inputTokens',
     aggregation: 'sum',
     filter: filter('type', 'GENERATION'),
+  },
+  {
+    key: 'cachedInputTokens',
+    measure: 'usageByType',
+    aggregation: 'sum',
+    filter: filter('type', 'GENERATION'),
+  },
+  {
+    key: 'dictationSessions',
+    measure: 'count',
+    aggregation: 'count',
+    filter: filter('name', 'dictation-session'),
+  },
+  {
+    key: 'unansweredTurns',
+    measure: 'count',
+    aggregation: 'count',
+    filter: filter('name', 'agent-turn'),
+    extraFilter: filter('level', 'ERROR'),
   },
   {
     key: 'feedbackCount',
@@ -197,16 +241,28 @@ async function readObservations(
   authorization: string,
   interval: PerformanceInterval,
 ): Promise<LangfuseObservation[]> {
-  const url = new URL('/api/public/v2/observations', options.baseUrl);
-  url.searchParams.set('fields', 'core,basic,time,usage,model,metadata');
-  url.searchParams.set('fromStartTime', interval.from.toISOString());
-  url.searchParams.set('toStartTime', interval.to.toISOString());
-  url.searchParams.set('limit', '100');
-  if (options.environment) url.searchParams.set('environment', options.environment);
-  const payload = await getJson(fetchFn, url, authorization, options.timeoutMs);
-  return isRecord(payload) && Array.isArray(payload.data)
-    ? (payload.data.filter(isRecord) as LangfuseObservation[])
-    : [];
+  const observations: LangfuseObservation[] = [];
+  let cursor: string | undefined;
+  while (observations.length < MAX_OBSERVATION_ROWS) {
+    const url = new URL('/api/public/v2/observations', options.baseUrl);
+    url.searchParams.set('fields', 'core,basic,time,usage,model,metadata');
+    url.searchParams.set('fromStartTime', interval.from.toISOString());
+    url.searchParams.set('toStartTime', interval.to.toISOString());
+    url.searchParams.set(
+      'limit',
+      String(Math.min(OBSERVATION_PAGE_SIZE, MAX_OBSERVATION_ROWS - observations.length)),
+    );
+    if (options.environment) url.searchParams.set('environment', options.environment);
+    if (cursor) url.searchParams.set('cursor', cursor);
+    const payload = await getJson(fetchFn, url, authorization, options.timeoutMs);
+    if (!isRecord(payload)) break;
+    if (Array.isArray(payload.data))
+      observations.push(...(payload.data.filter(isRecord) as LangfuseObservation[]));
+    const meta = isRecord(payload.meta) ? payload.meta : undefined;
+    cursor = typeof meta?.cursor === 'string' ? meta.cursor : undefined;
+    if (!cursor) break;
+  }
+  return observations.slice(0, MAX_OBSERVATION_ROWS);
 }
 
 // Reads a bounded score page for explicit user feedback.

@@ -149,7 +149,7 @@ describe('performance response', () => {
     }
   });
 
-  it('aggregates metric buckets, generation usage, model share, and daily metrics', async () => {
+  it('modelShare is a 0..1 fraction of model time over turn time', async () => {
     const data = {
       observations: [
         {
@@ -225,6 +225,9 @@ describe('performance response', () => {
         waitTimeP95Ms: [{ p95_latency: 0.5 }],
         dictationPartialP95Ms: [{ p95_latency: 0.3 }],
         inputTokens: [{ sum_inputTokens: 30 }],
+        cachedInputTokens: [{ usageType: 'input_cached_tokens', sum_usageByType: 10 }],
+        modelTimeMs: [{ sum_latency: 4 }],
+        turnTimeMs: [{ sum_latency: 8 }],
         totalCost: [{ sum_totalCost: 1 }],
         feedbackCount: [{ count_count: 2 }],
         dislikeCount: [{ count_count: 1 }],
@@ -232,6 +235,9 @@ describe('performance response', () => {
         'daily:totalTimeP95Ms': [{ time_dimension: '2026-11-29', p95_latency: 8 }],
         'daily:totalCost': [{ time_dimension: '2026-11-29', sum_totalCost: 1 }],
         'daily:inputTokens': [{ time_dimension: '2026-11-29', sum_inputTokens: 30 }],
+        'daily:cachedInputTokens': [
+          { time_dimension: '2026-11-29', usageType: 'input_cached_tokens', sum_usageByType: 10 },
+        ],
         'daily:feedbackCount': [{ time_dimension: '2026-11-29', count_count: 2 }],
         'daily:dislikeCount': [{ time_dimension: '2026-11-29', count_count: 1 }],
         'daily:dictationPartialP95Ms': [{ time_dimension: '2026-11-29', p95_latency: 0.25 }],
@@ -260,10 +266,7 @@ describe('performance response', () => {
         writeAttempts: 3,
         writeFailures: 3,
       });
-      expect(result.current.modelShare).toEqual([
-        { model: 'model-a', count: 1, share: 0.5 },
-        { model: 'model-b', count: 1, share: 0.5 },
-      ]);
+      expect(result.current.modelShare).toBe(0.5);
       expect(result.daily.find((day) => day.day === '2026-11-29')).toMatchObject({
         waitTimeP95Ms: 450,
         totalTimeP95Ms: 8_000,
@@ -284,6 +287,75 @@ describe('performance response', () => {
         { userId: 'a'.repeat(64), comment: 'Recent', at: '2026-11-29T02:00:00.000Z' },
       ]);
     }
+  });
+
+  it('cachedInputTokens is null when no generation reports cache', async () => {
+    const result = await buildPerformanceResponse({
+      range: 'today',
+      now: new Date('2026-11-30T12:00:00.000Z'),
+      environment: 'preview',
+      query: async () => ({
+        observations: Array.from({ length: 100 }, (_, index) =>
+          index % 2 === 0
+            ? {
+                name: 'agent-turn',
+                startTime: '2026-11-30T10:00:00.000Z',
+                endTime: '2026-11-30T10:00:05.000Z',
+                metadata: { closed: true },
+              }
+            : {
+                name: 'chat model',
+                usageDetails: { input: 1, input_cached_tokens: 1 },
+                totalCost: 1,
+              },
+        ),
+        scores: [],
+        metrics: { cachedInputTokens: [], 'daily:cachedInputTokens': [] },
+      }),
+    });
+
+    if (result.ok && result.available) {
+      expect(result.current.cachedInputTokens).toBeNull();
+      expect(result.daily.every((day) => day.cachedInputTokens === null)).toBe(true);
+    }
+  });
+
+  it('totals come from metrics API, not from the 100-row observation list', async () => {
+    const result = await buildPerformanceResponse({
+      range: 'today',
+      now: new Date('2026-11-30T12:00:00.000Z'),
+      environment: 'preview',
+      query: async () => ({
+        observations: [],
+        scores: [],
+        metrics: {
+          turns: [{ count_count: 25 }],
+          inputTokens: [{ sum_inputTokens: 600 }],
+          cachedInputTokens: [{ sum_usageByType: 100, usageType: 'input_cached_tokens' }],
+          totalCost: [{ sum_totalCost: 2.5 }],
+          feedbackCount: [{ count_count: 10 }],
+          dislikeCount: [{ count_count: 2 }],
+          dictationSessions: [{ count_count: 3 }],
+          totalTimeP95Ms: [{ p95_latency: 4 }],
+          waitTimeP95Ms: [{ p95_latency: 0.2 }],
+          dictationPartialP95Ms: [{ p95_latency: 0.1 }],
+          modelTimeMs: [{ sum_latency: 10 }],
+          turnTimeMs: [{ sum_latency: 100 }],
+        },
+      }),
+    });
+
+    if (result.ok && result.available)
+      expect(result.current).toMatchObject({
+        turns: 25,
+        inputTokens: 600,
+        cachedInputTokens: 100,
+        totalCost: 2.5,
+        feedbackCount: 10,
+        dislikeCount: 2,
+        dictationSessions: 3,
+        modelShare: 0.1,
+      });
   });
 
   it('covers fallback metrics, error reasons, missing score identity, and empty review cases', async () => {
@@ -387,9 +459,9 @@ describe('performance response', () => {
         turns: 7,
         unansweredTurns: 3,
         inputTokens: 0,
-        cachedInputTokens: 0,
+        cachedInputTokens: null,
         totalCost: 0,
-        modelShare: [],
+        modelShare: 0,
         avgRounds: 3 / 7,
       });
       expect(result.errorReasons).toEqual(

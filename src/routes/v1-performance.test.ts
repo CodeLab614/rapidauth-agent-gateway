@@ -48,7 +48,7 @@ describe('performance route', () => {
       allEnvironments: false,
     });
     expect(await second.json()).toMatchObject({ range: '7d' });
-    expect(fetchFn).toHaveBeenCalledTimes(36);
+    expect(fetchFn).toHaveBeenCalledTimes(60);
   });
 
   it('treats incomplete credentials as unconfigured', async () => {
