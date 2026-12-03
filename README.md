@@ -317,6 +317,8 @@ Request validation limits:
 
 Prompt order is tools, fixed `system`, `systemContext`, then conversation history. OpenAI and Google receive both instruction fields joined with `\n\n` when both are present, without explicit cache markers. Anthropic places an ephemeral cache marker (5-minute lifetime, with no explicit TTL) on the fixed system message and on the last history message, whether it is a user, assistant, or tool result. An empty `systemContext` is omitted. OpenRouter uses those markers only for `anthropic/*` models; other models receive no explicit cache markers. Legacy clients can continue sending only `system`.
 
+Reasoning levels `low`, `medium`, and `high` use adaptive thinking plus the selected `effort` for Claude Opus 4.6+, Sonnet 4.6+, Haiku 5.5+, and Fable models. Opus 4.5 receives `effort` without a `thinking` setting; earlier Opus, Sonnet, and Haiku models use token budgets. Unrecognized Claude model IDs default to adaptive thinking and `effort`, so newly released models do not receive legacy budgets. OpenRouter continues to receive `reasoning.effort`. Changing the reasoning level mid-conversation can invalidate cached Anthropic messages because changing reasoning parameters changes the cache identity.
+
 Pre-stream JSON error responses (returned before SSE streaming begins):
 
 - `400 Bad Request` (`INVALID_REQUEST`): malformed JSON or failed schema validation.

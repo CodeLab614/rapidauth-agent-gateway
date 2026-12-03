@@ -202,7 +202,11 @@ export async function* streamChatEvents(
       toSdkMessages(params.messages),
     );
     const tools = params.tools?.length ? buildSdkTools(params.tools) : undefined;
-    const providerOptions = buildReasoningProviderOptions(params.provider, params.reasoningEffort);
+    const providerOptions = buildReasoningProviderOptions(
+      params.provider,
+      params.model,
+      params.reasoningEffort,
+    );
 
     const requestOptions = {
       model,

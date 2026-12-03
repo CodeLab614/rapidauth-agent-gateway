@@ -1,3 +1,4 @@
+import { streamText } from 'ai';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ChatSseEvent } from './contract';
@@ -23,7 +24,10 @@ async function collectEvents(events: AsyncIterable<ChatSseEvent>): Promise<ChatS
 }
 
 // Sends one request through the real AI SDK provider and captures its HTTP JSON body.
-async function captureProviderRequest(params: Parameters<typeof streamChatEvents>[0]) {
+async function captureProviderRequest(
+  params: Parameters<typeof streamChatEvents>[0],
+  onWarning?: (warnings: unknown[]) => void,
+) {
   let requestBody = '';
   vi.stubGlobal(
     'fetch',
@@ -32,7 +36,15 @@ async function captureProviderRequest(params: Parameters<typeof streamChatEvents
       return FAKE_UPSTREAM_ERROR.clone();
     }),
   );
-  await collectEvents(streamChatEvents(params));
+  await collectEvents(
+    streamChatEvents(params, {
+      streamTextFn: (options) =>
+        streamText({
+          ...options,
+          onWarning: ({ warnings }) => onWarning?.(warnings),
+        }),
+    }),
+  );
   return JSON.parse(requestBody) as Record<string, unknown>;
 }
 
@@ -75,6 +87,43 @@ describe('prompt layout', () => {
     expect(system[1]).not.toHaveProperty('cache_control');
     expect(JSON.stringify(messages.at(-1))).toContain('"cache_control":{"type":"ephemeral"}');
     expect(JSON.stringify(body).match(/"cache_control"/g)).toHaveLength(2);
+  });
+
+  it('sends adaptive thinking and high effort for Opus 5.5 without warnings or losing cache markers', async () => {
+    // Captures AI SDK provider warnings for this real provider request.
+    const warnings: unknown[] = [];
+    // Serialized request emitted by the real Anthropic provider using the fake fetch.
+    const body = await captureProviderRequest(
+      {
+        provider: 'anthropic',
+        apiKey: 'anthropic-test-key',
+        model: 'claude-opus-5-5',
+        reasoningEffort: 'high',
+        system: 'Fixed rules',
+        systemContext: 'Person context',
+        messages: [{ role: 'user', content: 'Question' }],
+      },
+      (providerWarnings) => warnings.push(...providerWarnings),
+    );
+
+    expect(body.thinking).toEqual({ type: 'adaptive' });
+    expect(body.output_config).toEqual({ effort: 'high' });
+    expect(body.thinking).not.toHaveProperty('budget_tokens');
+    expect(JSON.stringify(body).match(/"cache_control"/g)).toHaveLength(2);
+    expect(warnings).toEqual([]);
+  });
+
+  it('keeps OpenRouter Anthropic effort in its reasoning field', async () => {
+    // Serialized request emitted by the real OpenRouter provider using the fake fetch.
+    const body = await captureProviderRequest({
+      provider: 'openrouter',
+      apiKey: 'openrouter-test-key',
+      model: 'anthropic/claude-opus-5-5',
+      reasoningEffort: 'high',
+      messages: [{ role: 'user', content: 'Question' }],
+    });
+
+    expect(body.reasoning).toEqual({ effort: 'high' });
   });
 
   it('keeps one marked system block for legacy requests without systemContext', async () => {
