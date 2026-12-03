@@ -48,7 +48,7 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
 
 - `GET /v1/health`
   - Public (no Bearer token required).
-  - Response `200`: `{ ok: true, version: "0.6.1", keyFingerprint }`
+  - Response `200`: `{ ok: true, version: "0.7.0", keyFingerprint }`
 - `POST /v1/keys/test`
   - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
   - Request body: `{ provider, encryptedKey }` (`encryptedKey` is a base64-encoded RSA-OAEP ciphertext)
@@ -78,9 +78,10 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
   - SSE event types (`event: <type>\ndata: <json>\n\n`):
     - `text-delta`: `{ delta }`
     - `tool-call`: `{ toolCallId, toolName, input }`
-    - `finish`: `{ finishReason: "stop" | "tool-calls" | "length" | "other", usage: { inputTokens, outputTokens, cachedInputTokens?, reasoningTokens? }, timings?: { firstTokenMs, totalMs } }`
+    - `finish`: `{ finishReason: "stop" | "tool-calls" | "length" | "other", usage: { inputTokens, outputTokens, cachedInputTokens?, cacheWriteTokens?, reasoningTokens? }, timings?: { firstTokenMs, totalMs } }`
     - `error`: `{ code: "INVALID_KEY" | "PROVIDER_UNAVAILABLE", message }` (emitted mid-stream without exposing raw provider errors or secrets)
   - Reasoning levels `low`, `medium`, and `high` map to Anthropic adaptively for Opus 4.6+, Sonnet 4.6+, Haiku 5.5+, and Fable; Opus 4.5 receives `effort` without `thinking`, while earlier Opus, Sonnet, and Haiku models use token budgets. Unrecognized Claude models default to adaptive thinking with the requested `effort`, so new model releases do not receive obsolete budgets. OpenRouter keeps its `reasoning.effort` option. Changing reasoning level mid-conversation can invalidate cached Anthropic messages because reasoning parameter changes alter the cache identity.
+  - Chat usage preserves AI SDK `inputTokens` as the provider-reported total and emits `cachedInputTokens` from `inputTokenDetails.cacheReadTokens` plus `cacheWriteTokens` from `inputTokenDetails.cacheWriteTokens` when available. Langfuse generation usage is priced with `input` excluding both cache buckets, `input_cached_tokens` for reads, `input_cache_creation` for writes, and `output` for generated tokens. The Rendimiento aggregate uses the Langfuse `inputTokens` metric as the total when available; the observation fallback sums `input`, `input_cached_tokens`, and `input_cache_creation`.
 - `POST /v1/telemetry/events`
   - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>` and a Zod-validated JSON body `{ turnId, sessionId, userId, events }`; `turnId` is 32 lowercase hex characters, `userId` is a lowercase SHA-256 hex digest, and the batch has at most 50 events.
   - `tool` events contain `{ type, toolCallId, actionName, startedAt, durationMs, outcome }`; `confirmation` events contain `{ type, toolCallId, actionName, outcome, decidedAt }`; `turn` events contain `{ type, totalMs, rounds, toolCalls, aborted, errorCode? }`.

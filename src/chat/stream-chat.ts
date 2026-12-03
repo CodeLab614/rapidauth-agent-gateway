@@ -11,6 +11,7 @@ import type {
   ChatSseEvent,
   ChatStreamErrorCode,
   ChatToolDefinition,
+  ChatUsage,
   ReasoningEffort,
 } from './contract';
 import { buildSdkTools, createProviderLanguageModel, toSdkMessages } from './model-factory';
@@ -185,7 +186,11 @@ export async function* streamChatEvents(
   );
   const observation = chatTelemetry?.observation;
   let observationFinished = false;
-  const finishObservation = (timings?: { firstTokenMs: number; totalMs: number }) => {
+  const finishObservation = (timings?: {
+    firstTokenMs: number;
+    totalMs: number;
+    usage?: ChatUsage;
+  }) => {
     if (observation !== undefined && !observationFinished) {
       observationFinished = true;
       chatTelemetry?.finish(timings);
@@ -269,19 +274,24 @@ export async function* streamChatEvents(
         const totalMs = Math.max(0, now() - startedAt);
         const totalUsage = part.totalUsage;
         const cachedInputTokens = totalUsage?.inputTokenDetails.cacheReadTokens;
+        // Preserves cache creation counts for clients and telemetry.
+        const cacheWriteTokens = totalUsage?.inputTokenDetails.cacheWriteTokens;
         const reasoningTokens = totalUsage?.outputTokenDetails.reasoningTokens;
+        // Carries provider-reported cache usage through SSE and Langfuse telemetry.
+        const usage = {
+          inputTokens: totalUsage?.inputTokens ?? 0,
+          outputTokens: totalUsage?.outputTokens ?? 0,
+          ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+          ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+          ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+        };
         firstTokenMs ??= totalMs;
-        finishObservation({ firstTokenMs, totalMs });
+        finishObservation({ firstTokenMs, totalMs, usage });
         yield {
           event: 'finish',
           data: {
             finishReason: normalizeFinishReason(part.finishReason),
-            usage: {
-              inputTokens: part.totalUsage?.inputTokens ?? 0,
-              outputTokens: part.totalUsage?.outputTokens ?? 0,
-              ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
-              ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
-            },
+            usage,
             timings: { firstTokenMs, totalMs },
           },
         };

@@ -1,5 +1,9 @@
 # RapidAuth Agent Gateway
 
+## v0.7.0
+
+This release separates fixed system instructions from per-person or per-turn `systemContext`, adds Anthropic prompt-cache markers at the fixed-system and last-history-message boundaries, and supports adaptive reasoning for newer Claude models. Chat usage reports cache-read and cache-write token counts. Langfuse receives uncached input, cached input, and cache creation as separate usage buckets so cache reads and writes use their configured prices. Rendimiento uses Langfuse's `inputTokens` metric as the total prompt-token count; only its observation fallback sums the `input`, `input_cached_tokens`, and `input_cache_creation` buckets.
+
 Standalone Node.js + Hono HTTP service that runs alongside `rapidauth-plugin-agent` to isolate private key decryption and outbound LLM provider requests from your RapidAuth web application and database.
 
 ## Why a Separate Gateway?
@@ -64,7 +68,7 @@ Expected response:
 ```json
 {
   "ok": true,
-  "version": "0.6.1",
+  "version": "0.7.0",
   "keyFingerprint": "64-character-lowercase-sha256-hex-digest"
 }
 ```
@@ -198,7 +202,7 @@ Response `200 OK`:
 ```json
 {
   "ok": true,
-  "version": "0.6.1",
+  "version": "0.7.0",
   "keyFingerprint": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 }
 ```
@@ -342,7 +346,7 @@ Each SSE frame follows `event: <type>\ndata: <json>\n\n` using one of four event
 - `finish`: completion metadata (`{ "finishReason": "stop" | "tool-calls" | "length" | "other", "usage": { "inputTokens": number, "outputTokens": number } }`).
 - `error`: mid-stream failure (`{ "code": "INVALID_KEY" | "PROVIDER_UNAVAILABLE", "message": string }`), closing the stream without leaking raw provider errors, stack traces, or decrypted keys.
 
-When chat telemetry is enabled, `finish.usage` may also include `cachedInputTokens` and `reasoningTokens`, and the event may include `timings: { firstTokenMs, totalMs }`.
+When the provider reports them, `finish.usage` also includes `cachedInputTokens` (tokens read from cache), `cacheWriteTokens` (tokens written to cache), and `reasoningTokens`; the event may include `timings: { firstTokenMs, totalMs }`.
 
 Example SSE stream:
 

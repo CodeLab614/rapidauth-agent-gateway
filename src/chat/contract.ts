@@ -143,6 +143,8 @@ export interface ChatUsage {
   inputTokens: number;
   outputTokens: number;
   cachedInputTokens?: number;
+  // Provider-reported input tokens newly written into the prompt cache.
+  cacheWriteTokens?: number;
   reasoningTokens?: number;
 }
 
@@ -151,6 +153,7 @@ const chatUsageSchema = z.object({
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
   cachedInputTokens: z.number().int().nonnegative().optional(),
+  cacheWriteTokens: z.number().int().nonnegative().optional(),
   reasoningTokens: z.number().int().nonnegative().optional(),
 });
 

@@ -11,9 +11,14 @@ import type { IdGenerator } from '@opentelemetry/sdk-trace';
 
 import { GATEWAY_VERSION } from '../contract';
 import type { GatewayEnv } from '../env';
-import type { ChatTelemetry, ReasoningEffort } from '../chat/contract';
+import type { ChatTelemetry, ChatUsage, ReasoningEffort } from '../chat/contract';
 import type { TelemetryEventsRequest, TelemetryScoreRequest } from './contract';
 import { createScoreSender } from './telemetry-scores';
+import {
+  endLangfuseChatGeneration,
+  startLangfuseChatGeneration,
+  updateLangfuseChatGeneration,
+} from './langfuse-usage';
 export { registerTelemetryShutdown } from './telemetry-shutdown';
 
 // Minimal span interface used to attach the AI SDK generation to chat context.
@@ -37,6 +42,7 @@ export interface FinishChatTelemetryParams {
   output?: unknown;
   firstTokenMs?: number;
   totalMs?: number;
+  usage?: ChatUsage;
 }
 
 // Active span wrapper used by the streaming chat implementation.
@@ -494,6 +500,17 @@ export function createTelemetryService(
             );
           return root ? dependencies.runWithSpan(root, createObservation) : createObservation();
         });
+        // Records token usage as a separate, correctly priced Langfuse generation.
+        const generation = startLangfuseChatGeneration({
+          startObservation: dependencies.startObservation,
+          runWithSpan: dependencies.runWithSpan,
+          parentObservation: observation,
+          provider: params.provider,
+          model: params.model,
+          metadata: traceAttributes.metadata,
+          input: params.input,
+          recordContent: env.telemetryRecordContent ?? false,
+        });
 
         return {
           run: <T>(operation: () => T): T =>
@@ -502,6 +519,7 @@ export function createTelemetryService(
             ),
           finish(result) {
             try {
+              updateLangfuseChatGeneration(generation, result, env.telemetryRecordContent ?? false);
               observation.update({
                 ...(env.telemetryRecordContent && result.output !== undefined
                   ? { output: result.output }
@@ -514,7 +532,7 @@ export function createTelemetryService(
                   ...(result.totalMs !== undefined ? { totalMs: result.totalMs } : {}),
                 },
               });
-              observation.end();
+              endLangfuseChatGeneration(generation, observation);
             } catch (error) {
               warnFailure('chat', error);
             }

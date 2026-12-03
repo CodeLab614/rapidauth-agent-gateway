@@ -59,7 +59,7 @@ describe('createChatStreamTelemetry', () => {
     tracker?.finish({ firstTokenMs: 7, totalMs: 12 });
 
     expect(tracker?.sdkTelemetry).toEqual({
-      isEnabled: true,
+      isEnabled: false,
       functionId: 'chat-round-3',
       recordInputs: false,
       recordOutputs: false,

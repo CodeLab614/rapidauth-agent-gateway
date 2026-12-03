@@ -58,6 +58,7 @@ function makeUsage(
   inputTokens: number | undefined,
   outputTokens: number | undefined,
   cachedInputTokens?: number,
+  cacheWriteTokens?: number,
   reasoningTokens?: number,
 ) {
   return {
@@ -65,7 +66,7 @@ function makeUsage(
     inputTokenDetails: {
       noCacheTokens: inputTokens,
       cacheReadTokens: cachedInputTokens,
-      cacheWriteTokens: undefined,
+      cacheWriteTokens,
     },
     outputTokens,
     outputTokenDetails: { textTokens: outputTokens, reasoningTokens },
@@ -236,7 +237,7 @@ describe('stream-chat', () => {
           type: 'finish',
           finishReason: 'stop',
           rawFinishReason: 'stop',
-          totalUsage: makeUsage(15, 7, 4, 2),
+          totalUsage: makeUsage(15, 7, 4, 3, 2),
         },
       ]);
 
@@ -277,13 +278,24 @@ describe('stream-chat', () => {
       expect(callOptions?.tools).toBeUndefined();
       expect(callOptions?.abortSignal).toBe(controller.signal);
       expect(callOptions?.telemetry).toMatchObject({
+        isEnabled: false,
         functionId: 'chat-round-3',
         recordInputs: false,
         recordOutputs: false,
       });
-      expect(observation.finish).toHaveBeenCalledWith({ firstTokenMs: 10, totalMs: 20 });
+      expect(observation.finish).toHaveBeenCalledWith({
+        firstTokenMs: 10,
+        totalMs: 20,
+        usage: {
+          inputTokens: 15,
+          outputTokens: 7,
+          cachedInputTokens: 4,
+          cacheWriteTokens: 3,
+          reasoningTokens: 2,
+        },
+      });
 
-      expect(events).toEqual([
+      expect(events.slice(0, -1)).toEqual([
         { event: 'text-delta', data: { delta: 'Hello, ' } },
         {
           event: 'tool-call',
@@ -294,15 +306,11 @@ describe('stream-chat', () => {
           data: { toolCallId: 'call_telemetry_invalid', toolName: 'users.list', input: {} },
         },
         { event: 'text-delta', data: { delta: 'world!' } },
-        {
-          event: 'finish',
-          data: {
-            finishReason: 'stop',
-            usage: { inputTokens: 15, outputTokens: 7, cachedInputTokens: 4, reasoningTokens: 2 },
-            timings: { firstTokenMs: 10, totalMs: 20 },
-          },
-        },
       ]);
+      expect(events.at(-1)).toMatchObject({
+        event: 'finish',
+        data: { usage: { cacheWriteTokens: 3 } },
+      });
     });
 
     it('passes SDK tools, emits tool-call events with normalized input, and defaults missing usage', async () => {

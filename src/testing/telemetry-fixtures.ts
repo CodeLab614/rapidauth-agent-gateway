@@ -7,6 +7,7 @@ import type {
   TelemetryDependencies,
   TelemetryService,
 } from '../telemetry/telemetry';
+import type { GatewayEnv } from '../env';
 
 // Builds a content-free tool event with explicit behavior fields for test cases.
 export function makeToolEvent(
@@ -40,6 +41,12 @@ export function makeTelemetryDependencies() {
     end: vi.fn(() => order.push('end-generation')),
     otelSpan: {},
   };
+  // Models the gateway's chat-round span separately from its generation child.
+  const roundSpan = {
+    update: vi.fn(),
+    end: vi.fn(() => order.push('end-round')),
+    otelSpan: {},
+  };
   const dependencies: TelemetryDependencies = {
     createProcessor: vi.fn(() => ({
       forceFlush: vi.fn(async () => order.push('flush')),
@@ -60,7 +67,8 @@ export function makeTelemetryDependencies() {
     registerTelemetry: vi.fn(),
     startObservation: vi.fn((name, attributes, options) => {
       calls.push({ name, attributes, options });
-      return name === 'agent-turn' || name === 'dictation-session' ? rootSpan : generation;
+      if (name === 'agent-turn' || name === 'dictation-session') return rootSpan;
+      return name.startsWith('chat-round-') ? roundSpan : generation;
     }) as unknown as TelemetryDependencies['startObservation'],
     propagateAttributes: vi.fn((_attributes, callback) =>
       callback(),
@@ -72,17 +80,26 @@ export function makeTelemetryDependencies() {
     createSpanId: vi.fn(() => 'fedcba0987654321'),
   };
 
-  return { dependencies, calls, order, rootSpan, generation, getSdkOptions: () => sdkOptions };
+  return {
+    dependencies,
+    calls,
+    order,
+    rootSpan,
+    generation,
+    roundSpan,
+    getSdkOptions: () => sdkOptions,
+  };
 }
 
 /** Builds a configured telemetry service with local Langfuse doubles. */
-export function makeEnabledTelemetry() {
+export function makeEnabledTelemetry(overrides: Partial<GatewayEnv> = {}) {
   const fixture = makeTelemetryDependencies();
   const telemetry = createTelemetryService(
     {
       langfuseBaseUrl: 'https://langfuse.example.test',
       langfusePublicKey: 'public-key',
       langfuseSecretKey: 'secret-key',
+      ...overrides,
     },
     fixture.dependencies,
   );

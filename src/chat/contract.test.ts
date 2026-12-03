@@ -468,6 +468,7 @@ describe('chat contract', () => {
               inputTokens: 10,
               outputTokens: 5,
               cachedInputTokens: 4,
+              cacheWriteTokens: 2,
               reasoningTokens: 2,
             },
             timings: { firstTokenMs: 90, totalMs: 420 },
