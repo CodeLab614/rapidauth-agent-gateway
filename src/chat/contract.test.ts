@@ -315,12 +315,14 @@ describe('chat contract', () => {
         encryptedKey: VALID_ENCRYPTED_KEY,
         model: 'claude-sonnet-4-6',
         system: 's'.repeat(MAX_SYSTEM_PROMPT_LENGTH),
+        systemContext: 'c'.repeat(MAX_SYSTEM_PROMPT_LENGTH),
         messages,
         tools,
       });
 
       expect(parsed.messages).toHaveLength(MAX_CHAT_MESSAGES);
       expect(parsed.tools).toHaveLength(MAX_CHAT_TOOLS);
+      expect(parsed.systemContext).toHaveLength(MAX_SYSTEM_PROMPT_LENGTH);
     });
 
     it('accepts valid telemetry identifiers and rejects invalid ones', () => {
@@ -398,6 +400,13 @@ describe('chat contract', () => {
           system: 's'.repeat(MAX_SYSTEM_PROMPT_LENGTH + 1),
         }).success,
       ).toBe(false);
+      expect(
+        chatStreamRequestSchema.safeParse({
+          ...base,
+          systemContext: 'c'.repeat(MAX_SYSTEM_PROMPT_LENGTH + 1),
+        }).success,
+      ).toBe(false);
+      expect(chatStreamRequestSchema.safeParse({ ...base, systemContext: 42 }).success).toBe(false);
       expect(chatStreamRequestSchema.safeParse({ ...base, messages: [] }).success).toBe(false);
       expect(
         chatStreamRequestSchema.safeParse({

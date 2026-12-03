@@ -120,6 +120,7 @@ export const chatStreamRequestSchema = z.object({
   model: z.string().trim().min(1).max(MAX_MODEL_ID_LENGTH),
   reasoningEffort: reasoningEffortSchema.optional(),
   system: z.string().max(MAX_SYSTEM_PROMPT_LENGTH).optional(),
+  systemContext: z.string().max(MAX_SYSTEM_PROMPT_LENGTH).optional(),
   messages: z.array(chatMessageSchema).min(1).max(MAX_CHAT_MESSAGES),
   tools: z
     .array(chatToolDefinitionSchema)

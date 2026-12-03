@@ -264,6 +264,7 @@ Request body:
   "encryptedKey": "<base64-rsa-oaep-sha256-ciphertext>",
   "model": "claude-sonnet-4-6",
   "system": "You are a helpful RapidAuth assistant.",
+  "systemContext": "The current person works in the North America region.",
   "messages": [
     { "role": "user", "content": "List the latest 5 users." },
     {
@@ -307,11 +308,14 @@ Request validation limits:
 - `encryptedKey`: base64-encoded RSA-OAEP (SHA-256) ciphertext, `1..4096` characters.
 - `model`: trimmed non-empty model identifier, up to `200` characters.
 - `system` (optional): up to `16000` characters.
+- `systemContext` (optional): up to `16000` characters of person- or turn-specific context. Older clients may omit it.
 - `messages`: `1..100` messages discriminated by `role`:
   - `user`: `{ "role": "user", "content": "<1..64000 chars>" }`
   - `assistant`: `{ "role": "assistant", "content": "<0..64000 chars>", "toolCalls"?: [...] }` (must include non-empty `content` or at least one tool call)
   - `tool`: `{ "role": "tool", "toolCallId": "<1..200 chars>", "toolName": "<1..128 chars>", "result": <any JSON value> }`
 - `tools` (optional): up to `64` definitions with unique `name` (`1..128` chars matching `^[a-zA-Z0-9._-]+$`), `description` (`1..2000` chars), and JSON Schema object `inputSchema`.
+
+Prompt order is tools, fixed `system`, `systemContext`, then conversation history. OpenAI and Google receive both instruction fields joined with `\n\n` when both are present, without explicit cache markers. Anthropic places an ephemeral cache marker (5-minute lifetime, with no explicit TTL) on the fixed system message and on the last history message, whether it is a user, assistant, or tool result. An empty `systemContext` is omitted. OpenRouter uses those markers only for `anthropic/*` models; other models receive no explicit cache markers. Legacy clients can continue sending only `system`.
 
 Pre-stream JSON error responses (returned before SSE streaming begins):
 

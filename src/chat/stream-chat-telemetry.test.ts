@@ -78,7 +78,11 @@ describe('createChatStreamTelemetry', () => {
         telemetry,
         provider: 'anthropic',
         model: 'claude-sonnet-4-6',
-        input: { messages: [{ role: 'user', content: 'question' }] },
+        input: {
+          system: 'Fixed instructions',
+          systemContext: 'User context',
+          messages: [{ role: 'user', content: 'question' }],
+        },
       },
       service,
     );
@@ -91,7 +95,11 @@ describe('createChatStreamTelemetry', () => {
       provider: 'anthropic',
       model: 'claude-sonnet-4-6',
       reasoningEffort: undefined,
-      input: { messages: [{ role: 'user', content: 'question' }] },
+      input: {
+        system: 'Fixed instructions',
+        systemContext: 'User context',
+        messages: [{ role: 'user', content: 'question' }],
+      },
     });
     expect(observation.finish).toHaveBeenCalledWith({
       output: {

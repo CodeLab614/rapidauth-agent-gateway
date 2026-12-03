@@ -56,17 +56,20 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
   - Error: `{ ok: false, code, message }`
 - `POST /v1/chat/stream`
   - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
-  - Request body: `{ provider, encryptedKey, model, system?, messages, tools?, telemetry? }`
+  - Request body: `{ provider, encryptedKey, model, system?, systemContext?, messages, tools?, telemetry? }`
     - `provider`: one of `anthropic`, `openai`, `google`, `openrouter`
     - `encryptedKey`: base64-encoded RSA-OAEP (SHA-256) ciphertext (max `4096` chars)
     - `model`: trimmed non-empty provider model ID (max `200` chars)
-    - `system` (optional): system prompt (max `16000` chars)
+    - `system` (optional): fixed system instructions (max `16000` chars)
+    - `systemContext` (optional): changing person- or turn-specific system context (max `16000` chars); older clients may omit it.
     - `messages`: `1..100` items discriminated by `role`:
       - `{ role: "user", content }` (`1..64000` chars)
       - `{ role: "assistant", content, toolCalls?: [{ toolCallId, toolName, input }] }` (must have non-empty `content` or at least one tool call)
       - `{ role: "tool", toolCallId, toolName, result }`
     - `tools` (optional): up to `64` uniquely named definitions `{ name, description, inputSchema }` (`name` matches `^[a-zA-Z0-9._-]+$`, max `128` chars; `description` max `2000` chars)
     - `telemetry` (optional): `{ turnId, sessionId, userId, pluginVersion, locale, round }`; `turnId` is 32 lowercase hex characters, `userId` is a lowercase SHA-256 hex digest, and `round` is a non-negative integer. Without it, the request creates no Langfuse trace.
+  - Prompt order is tools, fixed `system`, `systemContext`, then conversation history. OpenAI and Google receive the two instruction fields combined with `\n\n` when both are present and no explicit cache markers.
+  - Anthropic uses two ephemeral (5-minute) cache markers without an explicit TTL: the fixed system message and the last history message, regardless of whether it is `user`, `assistant`, or `tool`. Empty `systemContext` is omitted. OpenRouter uses the same markers only for `anthropic/*` models; other OpenRouter models receive no explicit markers.
   - Pre-stream JSON errors (before SSE headers are sent):
     - `400` `INVALID_REQUEST` (malformed JSON or failed schema validation)
     - `401` `UNAUTHORIZED` (missing, malformed, or invalid Bearer token)

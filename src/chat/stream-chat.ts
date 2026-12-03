@@ -14,6 +14,7 @@ import type {
   ReasoningEffort,
 } from './contract';
 import { buildSdkTools, createProviderLanguageModel, toSdkMessages } from './model-factory';
+import { buildPrompt } from './prompt-layout';
 import { buildReasoningProviderOptions } from './reasoning-options';
 
 // Safe error payload returned when a provider rejects the decrypted API key.
@@ -35,6 +36,7 @@ export interface StreamChatParams {
   model: string;
   reasoningEffort?: ReasoningEffort;
   system?: string;
+  systemContext?: string;
   messages: readonly ChatMessage[];
   tools?: readonly ChatToolDefinition[];
   abortSignal?: AbortSignal;
@@ -171,7 +173,12 @@ export async function* streamChatEvents(
           provider: params.provider,
           model: params.model,
           reasoningEffort: params.reasoningEffort,
-          input: { system: params.system, messages: params.messages, tools: params.tools },
+          input: {
+            system: params.system,
+            systemContext: params.systemContext,
+            messages: params.messages,
+            tools: params.tools,
+          },
         }
       : undefined,
     options?.telemetryService,
@@ -187,14 +194,23 @@ export async function* streamChatEvents(
 
   try {
     const model = createProviderLanguageModel(params.provider, params.apiKey, params.model);
-    const messages = toSdkMessages(params.messages);
+    const prompt = buildPrompt(
+      params.provider,
+      params.model,
+      params.system,
+      params.systemContext,
+      toSdkMessages(params.messages),
+    );
     const tools = params.tools?.length ? buildSdkTools(params.tools) : undefined;
     const providerOptions = buildReasoningProviderOptions(params.provider, params.reasoningEffort);
 
     const requestOptions = {
       model,
-      system: params.system,
-      messages,
+      system: prompt.system,
+      messages: prompt.messages,
+      ...(prompt.messages.some((message) => message.role === 'system')
+        ? { allowSystemInMessages: true }
+        : {}),
       tools,
       ...(providerOptions
         ? {
