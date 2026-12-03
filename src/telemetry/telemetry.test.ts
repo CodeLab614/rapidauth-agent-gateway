@@ -74,7 +74,7 @@ describe('createTelemetryService', () => {
     expect(getSdkOptions()?.resourceDetectors).toEqual([]);
     expect(getSdkOptions()?.resource.attributes).toEqual({
       'service.name': 'rapidauth-agent-gateway',
-      'service.version': '0.6.0',
+      'service.version': '0.6.1',
     });
 
     const observation = telemetry.beginChat({
@@ -194,7 +194,7 @@ describe('createTelemetryService', () => {
         provider: 'openai',
         model: 'gpt-4.1',
         pluginVersion: '0.8.0',
-        gatewayVersion: '0.6.0',
+        gatewayVersion: '0.6.1',
         locale: 'es-MX',
         round: 0,
         sessionId: turn.sessionId,
@@ -301,7 +301,7 @@ describe('createTelemetryService', () => {
         sessionId: 'session-id',
         userId: 'b'.repeat(64),
         environment: 'production',
-        tags: ['gatewayVersion:0.6.0'],
+        tags: ['gatewayVersion:0.6.1'],
       }),
       expect.any(Function),
     );
@@ -309,14 +309,14 @@ describe('createTelemetryService', () => {
       metadata: {
         sessionId: 'session-id',
         userId: 'b'.repeat(64),
-        gatewayVersion: '0.6.0',
+        gatewayVersion: '0.6.1',
       },
     });
     expect(rootSpan.update).toHaveBeenCalledWith({
       metadata: {
         sessionId: 'session-id',
         userId: 'b'.repeat(64),
-        gatewayVersion: '0.6.0',
+        gatewayVersion: '0.6.1',
         audioDurationSeconds: 3.25,
         chunkCount: 4,
         partialLatencyAverageMs: 14,
