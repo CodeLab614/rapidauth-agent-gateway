@@ -49,17 +49,8 @@ describe('createTelemetryService', () => {
   });
 
   it('registers official integration, applies turn context and flushes on shutdown', async () => {
-    const { dependencies, calls, order, generation, getSdkOptions } = makeDependencies();
-    const telemetry = createTelemetryService(
-      {
-        langfuseBaseUrl: 'https://langfuse.example.test',
-        langfusePublicKey: 'public-key',
-        langfuseSecretKey: 'secret-key',
-        langfuseEnvironment: 'production',
-        telemetryRecordContent: true,
-      },
-      dependencies,
-    );
+    const { dependencies, calls, order, generation, roundSpan, getSdkOptions, telemetry } =
+      makeEnabledTelemetry({ langfuseEnvironment: 'production', telemetryRecordContent: true });
 
     expect(telemetry.enabled).toBe(true);
     expect(order).toEqual(['start-sdk']);
@@ -74,7 +65,7 @@ describe('createTelemetryService', () => {
     expect(getSdkOptions()?.resourceDetectors).toEqual([]);
     expect(getSdkOptions()?.resource.attributes).toEqual({
       'service.name': 'rapidauth-agent-gateway',
-      'service.version': '0.6.1',
+      'service.version': '0.7.0',
     });
 
     const observation = telemetry.beginChat({
@@ -85,18 +76,43 @@ describe('createTelemetryService', () => {
       input: { messages: [{ role: 'user', content: 'question' }] },
     });
     expect(observation).toBeDefined();
-    expect(calls.map((call) => call.name)).toEqual(['agent-turn', 'chat-round-0']);
+    expect(calls.map((call) => call.name)).toEqual([
+      'agent-turn',
+      'chat-round-0',
+      'chat openai gpt-4.1',
+    ]);
     expect(calls[1]?.attributes).toMatchObject({
       input: { messages: [{ role: 'user', content: 'question' }] },
       metadata: { provider: 'openai', round: 0 },
     });
     expect(calls[1]?.attributes).not.toHaveProperty('model');
     expect(calls[1]?.options).toMatchObject({ asType: 'span' });
+    expect(calls[2]?.attributes).toMatchObject({ model: 'gpt-4.1' });
+    expect(calls[2]?.options).toMatchObject({ asType: 'generation' });
 
     observation?.run(() => order.push('inside-generation'));
-    observation?.finish({ output: 'answer', firstTokenMs: 8, totalMs: 20 });
-    expect(order).toEqual(['start-sdk', 'inside-generation', 'end-generation']);
+    observation?.finish({
+      output: 'answer',
+      firstTokenMs: 8,
+      totalMs: 20,
+      usage: {
+        inputTokens: 15,
+        outputTokens: 7,
+        cachedInputTokens: 4,
+        cacheWriteTokens: 3,
+      },
+    });
+    expect(order).toEqual(['start-sdk', 'inside-generation', 'end-generation', 'end-round']);
     expect(generation.update).toHaveBeenCalledWith({
+      output: 'answer',
+      usageDetails: {
+        input: 8,
+        input_cached_tokens: 4,
+        input_cache_creation: 3,
+        output: 7,
+      },
+    });
+    expect(roundSpan.update).toHaveBeenCalledWith({
       output: 'answer',
       metadata: expect.objectContaining({ round: 0, firstTokenMs: 8, totalMs: 20 }),
     });
@@ -121,15 +137,7 @@ describe('createTelemetryService', () => {
   });
 
   it('omits input when content recording is disabled and accepts absent optional environment', () => {
-    const { dependencies, calls, generation } = makeDependencies();
-    const telemetry = createTelemetryService(
-      {
-        langfuseBaseUrl: 'https://langfuse.example.test',
-        langfusePublicKey: 'public-key',
-        langfuseSecretKey: 'secret-key',
-      },
-      dependencies,
-    );
+    const { dependencies, calls, generation, roundSpan, telemetry } = makeEnabledTelemetry();
 
     const observation = telemetry.beginChat({
       telemetry: { ...turn, round: 0 },
@@ -141,12 +149,11 @@ describe('createTelemetryService', () => {
     observation?.finish({});
 
     expect(calls[1]?.attributes).not.toHaveProperty('input');
-    expect(generation.update).toHaveBeenCalledWith({
+    expect(calls[2]?.attributes).not.toHaveProperty('input');
+    expect(roundSpan.update).toHaveBeenCalledWith({
       metadata: expect.objectContaining({ round: 0, firstTokenMs: 1, totalMs: 2 }),
     });
-    expect(generation.update).toHaveBeenLastCalledWith({
-      metadata: expect.objectContaining({ round: 0 }),
-    });
+    expect(generation.update).not.toHaveBeenCalled();
     expect(dependencies.createProcessor).toHaveBeenCalledWith({
       baseUrl: 'https://langfuse.example.test',
       publicKey: 'public-key',
@@ -156,17 +163,10 @@ describe('createTelemetryService', () => {
   });
 
   it('records safe tool and confirmation observations and updates the turn summary', () => {
-    const { dependencies, calls, rootSpan } = makeDependencies();
-    const telemetry = createTelemetryService(
-      {
-        langfuseBaseUrl: 'https://langfuse.example.test',
-        langfusePublicKey: 'public-key',
-        langfuseSecretKey: 'secret-key',
-        langfuseEnvironment: 'production',
-        telemetryRecordContent: true,
-      },
-      dependencies,
-    );
+    const { calls, rootSpan, telemetry } = makeEnabledTelemetry({
+      langfuseEnvironment: 'production',
+      telemetryRecordContent: true,
+    });
     telemetry.beginChat({ telemetry: { ...turn, round: 0 }, provider: 'openai', model: 'gpt-4.1' });
     telemetry.recordEvents({
       ...turn,
@@ -186,15 +186,16 @@ describe('createTelemetryService', () => {
     expect(calls.map((call) => call.name)).toEqual([
       'agent-turn',
       'chat-round-0',
+      'chat openai gpt-4.1',
       'tool:users.list',
       'confirmation:users.delete',
     ]);
-    expect(calls[2]?.attributes).toEqual({
+    expect(calls[3]?.attributes).toEqual({
       metadata: {
         provider: 'openai',
         model: 'gpt-4.1',
         pluginVersion: '0.8.0',
-        gatewayVersion: '0.6.1',
+        gatewayVersion: '0.7.0',
         locale: 'es-MX',
         round: 0,
         sessionId: turn.sessionId,
@@ -245,17 +246,17 @@ describe('createTelemetryService', () => {
       level: 'ERROR',
       metadata: expect.objectContaining({ closed: true, aborted: true, totalMs: 100 }),
     });
-    expect(calls[2]?.attributes).toMatchObject({
+    expect(calls[3]?.attributes).toMatchObject({
       level: 'ERROR',
       metadata: { effect: 'write', durationMs: 250 },
     });
-    expect(calls[3]?.attributes).toMatchObject({ level: 'ERROR' });
     expect(calls[4]?.attributes).toMatchObject({ level: 'ERROR' });
-    const toolStart = (calls[2]?.options as { startTime: Date }).startTime;
+    expect(calls[5]?.attributes).toMatchObject({ level: 'ERROR' });
+    const toolStart = (calls[3]?.options as { startTime: Date }).startTime;
     expect(generation.end).toHaveBeenNthCalledWith(1, new Date(toolStart.getTime() + 250));
-    expect(calls[5]?.name).toBe('turn:first-text');
+    expect(calls[6]?.name).toBe('turn:first-text');
     const firstTextStart = (calls[0]?.options as { startTime: Date }).startTime;
-    expect(calls[5]?.options).toMatchObject({
+    expect(calls[6]?.options).toMatchObject({
       asType: 'span',
       startTime: firstTextStart,
       parentSpanContext: expect.objectContaining({
@@ -301,7 +302,7 @@ describe('createTelemetryService', () => {
         sessionId: 'session-id',
         userId: 'b'.repeat(64),
         environment: 'production',
-        tags: ['gatewayVersion:0.6.1'],
+        tags: ['gatewayVersion:0.7.0'],
       }),
       expect.any(Function),
     );
@@ -309,14 +310,14 @@ describe('createTelemetryService', () => {
       metadata: {
         sessionId: 'session-id',
         userId: 'b'.repeat(64),
-        gatewayVersion: '0.6.1',
+        gatewayVersion: '0.7.0',
       },
     });
     expect(rootSpan.update).toHaveBeenCalledWith({
       metadata: {
         sessionId: 'session-id',
         userId: 'b'.repeat(64),
-        gatewayVersion: '0.6.1',
+        gatewayVersion: '0.7.0',
         audioDurationSeconds: 3.25,
         chunkCount: 4,
         partialLatencyAverageMs: 14,
@@ -400,7 +401,7 @@ describe('createTelemetryService', () => {
     generation.update.mockImplementationOnce(() => {
       throw new Error('chat update detail');
     });
-    expect(() => chat?.finish({})).not.toThrow();
+    expect(() => chat?.finish({ usage: { inputTokens: 1, outputTokens: 1 } })).not.toThrow();
 
     telemetry.recordEvents({
       ...turn,
@@ -477,12 +478,11 @@ describe('createTelemetryService', () => {
       .update(`agent-turn:${turn.turnId}`)
       .digest('hex')
       .slice(0, 16);
-    expect(calls.map(({ name }) => name)).toEqual([
-      'agent-turn',
-      'chat-round-0',
-      'chat-round-1',
-      'tool:users.list',
-    ]);
+    // Collects observation names for assertions independent of generated child spans.
+    const names = calls.map(({ name }) => name);
+    expect(names.filter((name) => name.startsWith('chat-round-'))).toHaveLength(2);
+    expect(names.filter((name) => name.startsWith('chat '))).toHaveLength(2);
+    expect(names).toContain('tool:users.list');
     expect(getSdkOptions()?.idGenerator.generateSpanId()).toBe(rootId);
     expect(getSdkOptions()?.idGenerator.generateTraceId()).toBe(turn.turnId);
     expect(getSdkOptions()?.idGenerator.generateSpanId()).toMatch(/^[a-f0-9]{16}$/);
@@ -490,10 +490,11 @@ describe('createTelemetryService', () => {
     expect(
       calls
         .slice(1)
-        .every(
-          ({ options }) =>
-            (options as { parentSpanContext?: { spanId?: string } })?.parentSpanContext?.spanId ===
-            rootId,
+        .every(({ name, options }) =>
+          name.startsWith('chat ')
+            ? true
+            : (options as { parentSpanContext?: { spanId?: string } })?.parentSpanContext
+                ?.spanId === rootId,
         ),
     ).toBe(true);
     expect(dependencies.propagateAttributes).toHaveBeenCalledWith(

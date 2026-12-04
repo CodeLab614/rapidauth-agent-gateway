@@ -446,6 +446,7 @@ describe('createV1Router', () => {
           encryptedKey,
           model: 'gpt-4.1',
           system: 'Be helpful.',
+          systemContext: 'User-specific context.',
           messages: [{ role: 'user', content: 'Show me 5 users' }],
           tools,
           telemetry: {
@@ -479,6 +480,7 @@ describe('createV1Router', () => {
         apiKey: plaintextKey,
         model: 'gpt-4.1',
         system: 'Be helpful.',
+        systemContext: 'User-specific context.',
         messages: [{ role: 'user', content: 'Show me 5 users' }],
         tools,
       });

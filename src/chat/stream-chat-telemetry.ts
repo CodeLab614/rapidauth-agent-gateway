@@ -55,7 +55,7 @@ export function createChatStreamTelemetry(
   return {
     observation,
     sdkTelemetry: {
-      isEnabled: true,
+      isEnabled: false,
       functionId: `chat-round-${params.telemetry.round}`,
       recordInputs: false,
       recordOutputs: false,

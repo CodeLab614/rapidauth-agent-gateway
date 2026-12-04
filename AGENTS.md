@@ -48,7 +48,7 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
 
 - `GET /v1/health`
   - Public (no Bearer token required).
-  - Response `200`: `{ ok: true, version: "0.6.1", keyFingerprint }`
+  - Response `200`: `{ ok: true, version: "0.7.0", keyFingerprint }`
 - `POST /v1/keys/test`
   - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
   - Request body: `{ provider, encryptedKey }` (`encryptedKey` is a base64-encoded RSA-OAEP ciphertext)
@@ -56,17 +56,20 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
   - Error: `{ ok: false, code, message }`
 - `POST /v1/chat/stream`
   - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>`.
-  - Request body: `{ provider, encryptedKey, model, system?, messages, tools?, telemetry? }`
+  - Request body: `{ provider, encryptedKey, model, system?, systemContext?, messages, tools?, telemetry? }`
     - `provider`: one of `anthropic`, `openai`, `google`, `openrouter`
     - `encryptedKey`: base64-encoded RSA-OAEP (SHA-256) ciphertext (max `4096` chars)
     - `model`: trimmed non-empty provider model ID (max `200` chars)
-    - `system` (optional): system prompt (max `16000` chars)
+    - `system` (optional): fixed system instructions (max `16000` chars)
+    - `systemContext` (optional): changing person- or turn-specific system context (max `16000` chars); older clients may omit it.
     - `messages`: `1..100` items discriminated by `role`:
       - `{ role: "user", content }` (`1..64000` chars)
       - `{ role: "assistant", content, toolCalls?: [{ toolCallId, toolName, input }] }` (must have non-empty `content` or at least one tool call)
       - `{ role: "tool", toolCallId, toolName, result }`
     - `tools` (optional): up to `64` uniquely named definitions `{ name, description, inputSchema }` (`name` matches `^[a-zA-Z0-9._-]+$`, max `128` chars; `description` max `2000` chars)
     - `telemetry` (optional): `{ turnId, sessionId, userId, pluginVersion, locale, round }`; `turnId` is 32 lowercase hex characters, `userId` is a lowercase SHA-256 hex digest, and `round` is a non-negative integer. Without it, the request creates no Langfuse trace.
+  - Prompt order is tools, fixed `system`, `systemContext`, then conversation history. OpenAI and Google receive the two instruction fields combined with `\n\n` when both are present and no explicit cache markers.
+  - Anthropic uses two ephemeral (5-minute) cache markers without an explicit TTL: the fixed system message and the last history message, regardless of whether it is `user`, `assistant`, or `tool`. Empty `systemContext` is omitted. OpenRouter uses the same markers only for `anthropic/*` models; other OpenRouter models receive no explicit markers.
   - Pre-stream JSON errors (before SSE headers are sent):
     - `400` `INVALID_REQUEST` (malformed JSON or failed schema validation)
     - `401` `UNAUTHORIZED` (missing, malformed, or invalid Bearer token)
@@ -75,8 +78,10 @@ Stack traces, internal errors, and secrets must never be exposed in error respon
   - SSE event types (`event: <type>\ndata: <json>\n\n`):
     - `text-delta`: `{ delta }`
     - `tool-call`: `{ toolCallId, toolName, input }`
-    - `finish`: `{ finishReason: "stop" | "tool-calls" | "length" | "other", usage: { inputTokens, outputTokens, cachedInputTokens?, reasoningTokens? }, timings?: { firstTokenMs, totalMs } }`
+    - `finish`: `{ finishReason: "stop" | "tool-calls" | "length" | "other", usage: { inputTokens, outputTokens, cachedInputTokens?, cacheWriteTokens?, reasoningTokens? }, timings?: { firstTokenMs, totalMs } }`
     - `error`: `{ code: "INVALID_KEY" | "PROVIDER_UNAVAILABLE", message }` (emitted mid-stream without exposing raw provider errors or secrets)
+  - Reasoning levels `low`, `medium`, and `high` map to Anthropic adaptively for Opus 4.6+, Sonnet 4.6+, Haiku 5.5+, and Fable; Opus 4.5 receives `effort` without `thinking`, while earlier Opus, Sonnet, and Haiku models use token budgets. Unrecognized Claude models default to adaptive thinking with the requested `effort`, so new model releases do not receive obsolete budgets. OpenRouter keeps its `reasoning.effort` option. Changing reasoning level mid-conversation can invalidate cached Anthropic messages because reasoning parameter changes alter the cache identity.
+  - Chat usage preserves AI SDK `inputTokens` as the provider-reported total and emits `cachedInputTokens` from `inputTokenDetails.cacheReadTokens` plus `cacheWriteTokens` from `inputTokenDetails.cacheWriteTokens` when available. Langfuse generation usage is priced with `input` excluding both cache buckets, `input_cached_tokens` for reads, `input_cache_creation` for writes, and `output` for generated tokens. The Rendimiento aggregate uses the Langfuse `inputTokens` metric as the total when available; the observation fallback sums `input`, `input_cached_tokens`, and `input_cache_creation`.
 - `POST /v1/telemetry/events`
   - Requires `Authorization: Bearer <AGENT_GATEWAY_TOKEN>` and a Zod-validated JSON body `{ turnId, sessionId, userId, events }`; `turnId` is 32 lowercase hex characters, `userId` is a lowercase SHA-256 hex digest, and the batch has at most 50 events.
   - `tool` events contain `{ type, toolCallId, actionName, startedAt, durationMs, outcome }`; `confirmation` events contain `{ type, toolCallId, actionName, outcome, decidedAt }`; `turn` events contain `{ type, totalMs, rounds, toolCalls, aborted, errorCode? }`.

@@ -3,6 +3,98 @@ import { describe, expect, it } from 'vitest';
 import { aggregatePerformance, buildDailyPerformance } from './performance-aggregate';
 
 describe('performance metric aggregation', () => {
+  it('uses Langfuse input token totals without adding cached buckets a second time', () => {
+    // Defines the metric window for the aggregate and daily results.
+    const interval = {
+      from: new Date('2026-11-30T00:00:00.000Z'),
+      to: new Date('2026-12-01T00:00:00.000Z'),
+    };
+    // Models the four preview generations reported by Langfuse v4.
+    const data = {
+      observations: [
+        {
+          name: 'chat anthropic claude-opus-5-5',
+          usageDetails: {
+            input: 4,
+            input_cached_tokens: 0,
+            input_cache_creation: 17_927,
+            output: 167,
+          },
+        },
+        {
+          name: 'chat anthropic claude-opus-5-5',
+          usageDetails: {
+            input: 2,
+            input_cached_tokens: 17_927,
+            input_cache_creation: 4_925,
+            output: 240,
+          },
+        },
+        {
+          name: 'chat anthropic claude-opus-5-5',
+          usageDetails: {
+            input: 4,
+            input_cached_tokens: 17_927,
+            input_cache_creation: 215,
+            output: 125,
+          },
+        },
+        {
+          name: 'chat anthropic claude-opus-5-5',
+          usageDetails: {
+            input: 2,
+            input_cached_tokens: 18_142,
+            input_cache_creation: 445,
+            output: 440,
+          },
+        },
+      ],
+      scores: [],
+      metrics: {
+        inputTokens: [{ sum_inputTokens: 77_520 }],
+        cachedInputTokens: [{ usageType: 'input_cached_tokens', sum_usageByType: 53_996 }],
+        'daily:inputTokens': [{ time_dimension: '2026-11-30', sum_inputTokens: 77_520 }],
+        'daily:cachedInputTokens': [
+          {
+            time_dimension: '2026-11-30',
+            usageType: 'input_cached_tokens',
+            sum_usageByType: 53_996,
+          },
+        ],
+      },
+    };
+
+    expect(aggregatePerformance(data, interval)).toMatchObject({
+      inputTokens: 77_520,
+      cachedInputTokens: 53_996,
+    });
+    expect(buildDailyPerformance(data, interval)[0]).toMatchObject({
+      inputTokens: 77_520,
+      cachedInputTokens: 53_996,
+    });
+  });
+
+  it('sums cached buckets from observations only when the input metric is missing', () => {
+    const interval = {
+      from: new Date('2026-11-30T00:00:00.000Z'),
+      to: new Date('2026-12-01T00:00:00.000Z'),
+    };
+    const data = {
+      observations: [
+        {
+          name: 'chat anthropic claude-opus-5-5',
+          startTime: '2026-11-30T12:00:00.000Z',
+          usageDetails: { input: 4, input_cached_tokens: 3, input_cache_creation: 2 },
+        },
+      ],
+      scores: [],
+      metrics: {},
+    };
+
+    expect(aggregatePerformance(data, interval).inputTokens).toBe(9);
+    expect(buildDailyPerformance(data, interval)[0]?.inputTokens).toBe(9);
+  });
+
   it('uses aggregate buckets for totals and keeps an absent cache bucket null', () => {
     const interval = {
       from: new Date('2026-11-30T00:00:00.000Z'),

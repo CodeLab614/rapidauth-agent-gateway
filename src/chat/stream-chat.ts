@@ -11,9 +11,11 @@ import type {
   ChatSseEvent,
   ChatStreamErrorCode,
   ChatToolDefinition,
+  ChatUsage,
   ReasoningEffort,
 } from './contract';
 import { buildSdkTools, createProviderLanguageModel, toSdkMessages } from './model-factory';
+import { buildPrompt } from './prompt-layout';
 import { buildReasoningProviderOptions } from './reasoning-options';
 
 // Safe error payload returned when a provider rejects the decrypted API key.
@@ -35,6 +37,7 @@ export interface StreamChatParams {
   model: string;
   reasoningEffort?: ReasoningEffort;
   system?: string;
+  systemContext?: string;
   messages: readonly ChatMessage[];
   tools?: readonly ChatToolDefinition[];
   abortSignal?: AbortSignal;
@@ -171,14 +174,23 @@ export async function* streamChatEvents(
           provider: params.provider,
           model: params.model,
           reasoningEffort: params.reasoningEffort,
-          input: { system: params.system, messages: params.messages, tools: params.tools },
+          input: {
+            system: params.system,
+            systemContext: params.systemContext,
+            messages: params.messages,
+            tools: params.tools,
+          },
         }
       : undefined,
     options?.telemetryService,
   );
   const observation = chatTelemetry?.observation;
   let observationFinished = false;
-  const finishObservation = (timings?: { firstTokenMs: number; totalMs: number }) => {
+  const finishObservation = (timings?: {
+    firstTokenMs: number;
+    totalMs: number;
+    usage?: ChatUsage;
+  }) => {
     if (observation !== undefined && !observationFinished) {
       observationFinished = true;
       chatTelemetry?.finish(timings);
@@ -187,14 +199,27 @@ export async function* streamChatEvents(
 
   try {
     const model = createProviderLanguageModel(params.provider, params.apiKey, params.model);
-    const messages = toSdkMessages(params.messages);
+    const prompt = buildPrompt(
+      params.provider,
+      params.model,
+      params.system,
+      params.systemContext,
+      toSdkMessages(params.messages),
+    );
     const tools = params.tools?.length ? buildSdkTools(params.tools) : undefined;
-    const providerOptions = buildReasoningProviderOptions(params.provider, params.reasoningEffort);
+    const providerOptions = buildReasoningProviderOptions(
+      params.provider,
+      params.model,
+      params.reasoningEffort,
+    );
 
     const requestOptions = {
       model,
-      system: params.system,
-      messages,
+      system: prompt.system,
+      messages: prompt.messages,
+      ...(prompt.messages.some((message) => message.role === 'system')
+        ? { allowSystemInMessages: true }
+        : {}),
       tools,
       ...(providerOptions
         ? {
@@ -249,19 +274,24 @@ export async function* streamChatEvents(
         const totalMs = Math.max(0, now() - startedAt);
         const totalUsage = part.totalUsage;
         const cachedInputTokens = totalUsage?.inputTokenDetails.cacheReadTokens;
+        // Preserves cache creation counts for clients and telemetry.
+        const cacheWriteTokens = totalUsage?.inputTokenDetails.cacheWriteTokens;
         const reasoningTokens = totalUsage?.outputTokenDetails.reasoningTokens;
+        // Carries provider-reported cache usage through SSE and Langfuse telemetry.
+        const usage = {
+          inputTokens: totalUsage?.inputTokens ?? 0,
+          outputTokens: totalUsage?.outputTokens ?? 0,
+          ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+          ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+          ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+        };
         firstTokenMs ??= totalMs;
-        finishObservation({ firstTokenMs, totalMs });
+        finishObservation({ firstTokenMs, totalMs, usage });
         yield {
           event: 'finish',
           data: {
             finishReason: normalizeFinishReason(part.finishReason),
-            usage: {
-              inputTokens: part.totalUsage?.inputTokens ?? 0,
-              outputTokens: part.totalUsage?.outputTokens ?? 0,
-              ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
-              ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
-            },
+            usage,
             timings: { firstTokenMs, totalMs },
           },
         };

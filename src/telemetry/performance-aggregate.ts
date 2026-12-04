@@ -45,7 +45,8 @@ export function aggregatePerformance(
         data.observations.filter((item) => item.name === 'dictation:partial').map(durationMs),
       ),
     inputTokens:
-      metricNumber(metrics, 'inputTokens', 'sum_inputTokens') ?? sumUsage(generations, ['input']),
+      metricNumber(metrics, 'inputTokens', 'sum_inputTokens') ??
+      sumUsage(generations, ['input', 'input_cached_tokens', 'input_cache_creation']),
     cachedInputTokens: metricUsageType(metrics.cachedInputTokens, [
       'input_cached_tokens',
       'input_cached',
@@ -80,6 +81,10 @@ export function buildDailyPerformance(
       (item) => item.timestamp?.startsWith(day) && item.name === 'user-feedback',
     );
     const cacheMetric = metricDailyRows(data.metrics, 'cachedInputTokens', day);
+    // Selects chat generations for the bounded observation fallback.
+    const dailyGenerations = rows.filter((item) => item.name?.startsWith('chat '));
+    // Gets total input tokens, cache buckets included, from the day's aggregate metric.
+    const inputTokenMetric = metricDailyNumber(data.metrics, 'inputTokens', day, 'sum_inputTokens');
     days.push({
       day,
       waitTimeP95Ms:
@@ -93,11 +98,8 @@ export function buildDailyPerformance(
         sumCost(rows.filter((item) => item.name?.startsWith('chat '))),
       cachedInputTokens: metricUsageType(cacheMetric, ['input_cached_tokens', 'input_cached']),
       inputTokens:
-        metricDailyNumber(data.metrics, 'inputTokens', day, 'sum_inputTokens') ??
-        sumUsage(
-          rows.filter((item) => item.name?.startsWith('chat ')),
-          ['input'],
-        ),
+        inputTokenMetric ??
+        sumUsage(dailyGenerations, ['input', 'input_cached_tokens', 'input_cache_creation']),
       dislikeCount:
         metricDailyNumber(data.metrics, 'dislikeCount', day, 'count_count') ??
         feedback.filter((item) => item.value === -1).length,

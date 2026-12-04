@@ -197,6 +197,7 @@ export function createV1Router(options: V1RoutesOptions): Hono {
       model: parsed.data.model,
       reasoningEffort: parsed.data.reasoningEffort,
       system: parsed.data.system,
+      systemContext: parsed.data.systemContext,
       messages: parsed.data.messages,
       tools: parsed.data.tools,
       telemetry: parsed.data.telemetry,

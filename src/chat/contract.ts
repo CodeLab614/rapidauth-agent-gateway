@@ -120,6 +120,7 @@ export const chatStreamRequestSchema = z.object({
   model: z.string().trim().min(1).max(MAX_MODEL_ID_LENGTH),
   reasoningEffort: reasoningEffortSchema.optional(),
   system: z.string().max(MAX_SYSTEM_PROMPT_LENGTH).optional(),
+  systemContext: z.string().max(MAX_SYSTEM_PROMPT_LENGTH).optional(),
   messages: z.array(chatMessageSchema).min(1).max(MAX_CHAT_MESSAGES),
   tools: z
     .array(chatToolDefinitionSchema)
@@ -142,6 +143,8 @@ export interface ChatUsage {
   inputTokens: number;
   outputTokens: number;
   cachedInputTokens?: number;
+  // Provider-reported input tokens newly written into the prompt cache.
+  cacheWriteTokens?: number;
   reasoningTokens?: number;
 }
 
@@ -150,6 +153,7 @@ const chatUsageSchema = z.object({
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
   cachedInputTokens: z.number().int().nonnegative().optional(),
+  cacheWriteTokens: z.number().int().nonnegative().optional(),
   reasoningTokens: z.number().int().nonnegative().optional(),
 });
 

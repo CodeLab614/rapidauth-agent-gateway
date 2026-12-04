@@ -46,13 +46,16 @@ describe('Langfuse query client', () => {
       );
     expect(scoreMetric).toContain('"type":"number"');
     expect(result.metrics.feedbackCount).toEqual([{ count_count: 2 }]);
+    expect(result.metrics.cacheWriteTokens).toBeUndefined();
     const metricQueries = fetchFn.mock.calls
       .map(([input]) => new URL(String(input)).searchParams.get('query'))
       .filter((query): query is string => query !== null)
       .map(
         (query) => JSON.parse(query) as { metrics: Array<{ measure: string }>; filters: unknown[] },
       );
-    expect(metricQueries.some((query) => query.metrics[0]?.measure === 'usageByType')).toBe(true);
+    expect(
+      metricQueries.filter((query) => query.metrics[0]?.measure === 'usageByType'),
+    ).toHaveLength(2);
     expect(
       metricQueries.some((query) =>
         query.filters.some((filter) => JSON.stringify(filter).includes('contains')),
